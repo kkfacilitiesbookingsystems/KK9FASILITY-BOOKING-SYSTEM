@@ -528,26 +528,43 @@ $("continueButton").addEventListener("click", () => { if (signedIn()) showDetail
 $("refreshMyBookings").addEventListener("click", () => loadMyBookings(true));
 bookingForm.addEventListener("submit", submitBooking);
 $("newBooking").addEventListener("click", () => { setFilter("all"); $("searchName").value = ""; renderFacilities(); navigate("facilities"); });
-// Questions open the visitor's own email app, addressed to the contact email that
-// managers set in the admin dashboard. Nothing is sent by this page itself.
+// Questions are sent by the booking server to the JTK contact email (set by managers in
+// the admin dashboard), with Reply-To set to the visitor's Google address.
 function showContact() {
+  $("questionNote").textContent = signedIn()
+    ? "Sent straight to JTK from " + auth.email + ". JTK replies to that email."
+    : "You'll be asked to log in with Google first, so JTK can reply to you.";
   const link = $("contactEmailLink");
   if (contactEmail) { link.href = "mailto:" + contactEmail; link.textContent = contactEmail; $("contactEmailLine").classList.remove("hidden"); }
   else $("contactEmailLine").classList.add("hidden");
 }
-$("questionForm").addEventListener("submit", event => {
-  event.preventDefault();
+let sendingQuestion = false;
+async function sendQuestion() {
   const question = $("questionText").value.trim();
-  if (!question) {
-    showMessage("questionMessage", "Please enter your question.");
+  if (question.length < 5) {
+    showMessage("questionMessage", "Please write your question (at least a few words).");
     $("questionText").focus();
     return;
   }
-  if (!contactEmail) { showMessage("questionMessage", "The JTK contact email is not available right now. Please try again later."); return; }
-  const subject = "KK9 facility question" + (lastBookingId ? " – " + lastBookingId : "");
-  location.href = "mailto:" + contactEmail + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(question);
-  showMessage("questionMessage", "Your email app should open with your question. Press Send there to reach JTK.", "success");
-});
+  if (!signedIn()) { showLogin("question", "Log in with Google to send your question. What you typed is kept."); return; }
+  if (sendingQuestion) return;
+  sendingQuestion = true;
+  const button = $("questionSend");
+  button.disabled = true; button.textContent = "Sending…";
+  hideMessage("questionMessage");
+  try {
+    await callAccountApi("askQuestion", { question, bookingId: lastBookingId || "" });
+    $("questionText").value = "";
+    showMessage("questionMessage", "Sent! JTK will reply to " + auth.email + ".", "success");
+  } catch (error) {
+    if (error.loginExpired) showLogin("question", "Your login expired. Log in again to send your question. What you typed is kept.");
+    else showMessage("questionMessage", error.message || "Could not send your question. Please try again.");
+  } finally {
+    sendingQuestion = false;
+    button.disabled = false; button.textContent = "Send to JTK";
+  }
+}
+$("questionForm").addEventListener("submit", event => { event.preventDefault(); sendQuestion(); });
 $("faqSearch").addEventListener("input", renderFaq);
 document.querySelectorAll("[data-faq-filter]").forEach(button => button.addEventListener("click", () => { faqFilter = button.dataset.faqFilter; renderFaq(); }));
 // ---------- Google login ----------
@@ -636,7 +653,8 @@ function onGoogleCredential(response) {
   const next = afterLogin; afterLogin = null;
   const onLoginPage = pages.login.classList.contains("active");
   const profileReady = loadProfile();
-  if (next === "details") {
+  if (next === "question") { navigate("contact"); showContact(); setTimeout(() => $("contact").scrollIntoView({ block: "center" }), 60); sendQuestion(); }
+  else if (next === "details") {
     if (selectedBlocks().length && isBookable(selectedFacility)) { showDetailsForm(); profileReady.then(fillFromAccount); }
     else navigate("facilities");
   } else if (next === "status" || onLoginPage) { navigate("status"); history.replaceState(null, "", "#status"); }
