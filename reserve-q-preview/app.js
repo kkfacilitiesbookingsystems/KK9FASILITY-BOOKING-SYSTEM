@@ -12,6 +12,7 @@ const AUTH_KEY = "reserveq_auth";
 const DEMO_MODE = false;
 let contactEmail = "";
 let maxDaysAhead = 0;
+let oneBlockPerDay = true; // Booking rules: each day's times must be back-to-back
 const KL_ZONE = "Asia/Kuala_Lumpur";
 const CATALOG = {
   "DEWAN SRI TANJUNG": { title: "Dewan Sri Tanjung", category: "Hall", filter: "hall" },
@@ -184,6 +185,8 @@ async function checkMaintenanceMode() {
     showContact();
     const days = parseInt(settings.get("max_days_ahead"), 10);
     maxDaysAhead = days > 0 ? days : 0;
+    oneBlockPerDay = !["false", "0", "no"].includes((settings.get("one_block_per_day") || "").toLowerCase());
+    updateBookingSummary();
     applyDateLimits();
   } catch (error) {
     // Keep the existing system's behavior: public facilities may still be consulted.
@@ -451,11 +454,19 @@ function updateBookingSummary() {
   setText("summaryDates", selectedStartDate && selectedEndDate ? selectedStartDate === selectedEndDate ? dateLabel(selectedStartDate, true) : `${dateLabel(selectedStartDate)} – ${dateLabel(selectedEndDate, true)}` : "Choose your dates");
   $("summarySlots").replaceChildren(...(blocks.length ? blocks.map(slot => element("li", "", `${dateLabel(slot.date)} · ${slot.startTime} - ${slot.endTime}`)) : [element("li", "muted", "No slots selected")]));
   setText("summaryCount", count ? `${count} ${count === 1 ? "slot" : "slots"} selected` : "Total"); setText("summaryHours", durationLabel(count * SLOT_INTERVAL));
-  $("continueButton").disabled = !count || !isBookable(selectedFacility);
+  // One block per day: name the days whose times have gaps.
+  const gapDays = oneBlockPerDay ? [...new Set(blocks.map(b => b.date).filter((d, i, all) => all.indexOf(d) !== i))] : [];
+  const rule = $("summaryRule");
+  if (gapDays.length) {
+    rule.textContent = "Each day must be one continuous block of time. Remove the gaps on " + gapDays.map(d => dateLabel(d)).join(", ") + ", or book the other times separately.";
+    rule.classList.remove("hidden");
+  } else rule.classList.add("hidden");
+  $("continueButton").disabled = !count || !isBookable(selectedFacility) || gapDays.length > 0;
 }
 function showDetailsForm() {
   const blocks = selectedBlocks();
   if (!blocks.length || !isBookable(selectedFacility)) return;
+  if (oneBlockPerDay && new Set(blocks.map(b => b.date)).size !== blocks.length) { updateBookingSummary(); return; }
   const minutes = Object.values(selectedSlotsByDate).reduce((total, slots) => total + slots.length * SLOT_INTERVAL, 0);
   setText("detailsFacility", title(selectedFacility)); setText("detailsHours", durationLabel(minutes));
   $("detailsSlots").replaceChildren(...blocks.map(slot => element("li", "", `${dateLabel(slot.date)} · ${slot.startTime} - ${slot.endTime}`)));
