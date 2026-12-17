@@ -5,6 +5,9 @@
 const PUBLIC_SHEET_ID = "1dW5ZoThMFzC4LJ_RJ52Ro9cYqLR-tQPIIYbUb8db4gA";
 const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwupW8JXEzS1_eDJsWK-aZapz-qHCuogc9F_qd_84HvhM7ngIFIAYrnAttcEd6J5k3R/exec";
 const SLOT_INTERVAL = 30;
+// Google sign-in for bookers (same OAuth client as the admin page). The server checks every token.
+const GOOGLE_CLIENT_ID = "396194489489-6lc1g1gprmdi5lfvgfj210p14iu10m2i.apps.googleusercontent.com";
+const AUTH_KEY = "reserveq_auth";
 
 const DEMO_MODE = false;
 let contactEmail = "";
@@ -28,7 +31,7 @@ const CATALOG = {
 const FACILITY_PHOTOS = {};
 
 const $ = id => document.getElementById(id);
-const pages = Object.fromEntries(["facility", "facilityDetail", "booking", "details", "success", "status", "faq"].map(name => [name, $(name + "Page")]));
+const pages = Object.fromEntries(["facility", "facilityDetail", "booking", "details", "success", "status", "faq", "login"].map(name => [name, $(name + "Page")]));
 const startDate = $("startDate"), endDate = $("endDate"), bookingForm = $("bookingForm");
 let facilities = [];
 let selectedFacility = null;
@@ -272,7 +275,8 @@ function navigate(target) {
     if (target === "how") $("how").scrollIntoView({ block: "start" });
     return;
   }
-  if (target === "status") { showPage("status", "status"); return; }
+  if (target === "status") { showPage("status", "status"); loadMyBookings(); return; }
+  if (target === "login") { showLogin(); return; }
   if (target === "about") { location.assign("about.html"); return; }
   showPage("faq", "faq");
   if (target === "approval" || target === "contact") { faqFilter = "all"; $("faqSearch").value = ""; renderFaq(); }
@@ -455,6 +459,7 @@ function showDetailsForm() {
   const minutes = Object.values(selectedSlotsByDate).reduce((total, slots) => total + slots.length * SLOT_INTERVAL, 0);
   setText("detailsFacility", title(selectedFacility)); setText("detailsHours", durationLabel(minutes));
   $("detailsSlots").replaceChildren(...blocks.map(slot => element("li", "", `${dateLabel(slot.date)} · ${slot.startTime} - ${slot.endTime}`)));
+  fillFromAccount();
   showPage("details", "facilities");
 }
 function validateEmail() {
@@ -466,17 +471,23 @@ function validateEmail() {
 }
 async function submitBooking(event) {
   event.preventDefault();
+  if (!signedIn()) { showLogin("details", "Your login has expired. Log in again to submit. Your details are kept."); return; }
   if (submitting || !validateEmail() || !bookingForm.reportValidity()) return;
   const dateSlots = selectedBlocks();
   if (!dateSlots.length || !isBookable(selectedFacility)) { showMessage("submissionMessage", "Your selection is no longer available. Choose your date and time again."); return; }
-  const payload = { action: "submitBooking", dateSlots, facility: selectedFacility.facility, purpose: $("purpose").value.trim(), bookerName: $("bookerName").value.trim(), matricNumber: $("matricNumber").value.trim(), email: $("email").value.trim(), phone: $("phone").value.trim(), organisation: $("organisation").value.trim() };
+  const payload = { action: "submitBooking", dateSlots, facility: selectedFacility.facility, purpose: $("purpose").value.trim(), bookerName: $("bookerName").value.trim(), matricNumber: $("matricNumber").value.trim(), email: $("email").value.trim(), phone: $("phone").value.trim(), organisation: $("organisation").value.trim(), idToken: auth.credential };
   if (["purpose", "bookerName", "matricNumber", "email", "phone", "organisation"].some(key => !payload[key])) { showMessage("submissionMessage", "Complete all required fields before submitting."); return; }
   submitting = true; $("submitButton").disabled = true; setText("submitButton", "Submitting booking…"); hideMessage("submissionMessage");
   try {
     const response = await fetch(APPS_SCRIPT_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload) });
     let result;
     try { result = await response.json(); } catch (e) { throw new Error("The booking system did not answer. Please try again in a moment."); }
-    if (!result || !result.success) throw new Error((result && result.message) || "Failed to submit booking.");
+    if (!result || !result.success) {
+      const message = (result && result.message) || "Failed to submit booking.";
+      if (/sign in/i.test(message)) { signOut(false); showLogin("details", "Your login has expired. Log in again to submit. Your details are kept."); return; }
+      throw new Error(message);
+    }
+    myBookingsLoaded = false;
     lastBookingId = result.bookingId;
     setText("confBookingId", result.bookingId);
     setText("confFacility", facilityInfo(result.facility || payload.facility).title);
@@ -484,7 +495,6 @@ async function submitBooking(event) {
     setText("confOrg", result.organisation || payload.organisation); setText("confPurpose", payload.purpose);
     $("confSlotsList").replaceChildren(...(result.dateSlots || dateSlots).map(slot => element("li", "", `${dateLabel(slot.date, true)} · ${slot.startTime} - ${slot.endTime}`)));
     if (DEMO_MODE) setText("confirmationMessage", "Demo request complete. No real booking or email was sent.");
-    $("recentBooking").classList.remove("hidden"); setText("latestBookingId", lastBookingId);
     showPage("success", "status");
   } catch (error) {
     showMessage("submissionMessage", "Submission failed: " + error.message);
@@ -513,9 +523,9 @@ $("detailBookButton").addEventListener("click", () => openFacility(detailedFacil
 $("viewFullCalendar").addEventListener("click", () => openFacility(detailedFacility));
 $("backToFacilities").addEventListener("click", () => navigate("facilities"));
 startDate.addEventListener("change", () => updateDates(true)); endDate.addEventListener("change", () => updateDates(false));
-$("continueButton").addEventListener("click", showDetailsForm);
+$("continueButton").addEventListener("click", () => { if (signedIn()) showDetailsForm(); else showLogin("details", "Log in to finish your booking. Your selected slots are kept."); });
 ["backToBooking", "formBack", "editBooking"].forEach(id => $(id).addEventListener("click", () => showPage("booking", "facilities")));
-$("email").addEventListener("input", validateEmail); $("email").addEventListener("blur", validateEmail);
+$("refreshMyBookings").addEventListener("click", () => loadMyBookings(true));
 bookingForm.addEventListener("submit", submitBooking);
 $("newBooking").addEventListener("click", () => { setFilter("all"); $("searchName").value = ""; renderFacilities(); navigate("facilities"); });
 // Questions open the visitor's own email app, addressed to the contact email that
@@ -540,4 +550,198 @@ $("questionForm").addEventListener("submit", event => {
 });
 $("faqSearch").addEventListener("input", renderFaq);
 document.querySelectorAll("[data-faq-filter]").forEach(button => button.addEventListener("click", () => { faqFilter = button.dataset.faqFilter; renderFaq(); }));
-initializeApp().then(() => { const hash = location.hash.slice(1); if (["home", "facilities", "status", "faq", "contact", "approval", "how", "about"].includes(hash)) navigate(hash); });
+// ---------- Google login ----------
+// Bookers log in with Google. The page keeps the Google ID token (valid about 1 hour) and sends
+// it with every booking request; the Apps Script checks it with Google before trusting it.
+let auth = null, afterLogin = null, myBookingsLoaded = false, myProfile = null, googleReady = false;
+function decodeJwt(token) {
+  try {
+    const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const bytes = Uint8Array.from(atob(part), c => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch (e) { return null; }
+}
+function signedIn() { return !!(auth && auth.exp * 1000 > Date.now() + 60000); }
+function loadAuth() {
+  try { const saved = JSON.parse(localStorage.getItem(AUTH_KEY) || "null"); if (saved && saved.credential) auth = saved; } catch (e) {}
+}
+function setAuth(credential) {
+  const info = decodeJwt(credential);
+  if (!info || !info.email) return false;
+  const previous = auth && auth.email;
+  auth = { credential, email: String(info.email).toLowerCase(), name: info.name || "", picture: info.picture || "", exp: Number(info.exp) || 0 };
+  if (previous !== auth.email) { myProfile = null; myBookingsLoaded = false; }
+  try { localStorage.setItem(AUTH_KEY, JSON.stringify(auth)); } catch (e) {}
+  return true;
+}
+// forget=false keeps the form as it is (used when only the 1-hour token ran out).
+function signOut(forget = true) {
+  const had = auth && auth.email;
+  auth = null; myProfile = null; myBookingsLoaded = false;
+  try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
+  if (forget && had && window.google && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect();
+  if (forget) ["bookerName", "matricNumber", "phone", "organisation", "email"].forEach(id => { $(id).value = ""; });
+  renderAccount();
+}
+function renderAccount() {
+  const area = $("accountArea");
+  if (auth && auth.email) {
+    const chip = element("a", "account-chip"); chip.href = "#status"; chip.dataset.view = "status"; chip.title = "My bookings · " + auth.email;
+    const avatar = element("span", "avatar", (auth.name || auth.email).trim().charAt(0).toUpperCase());
+    if (auth.picture) { const img = document.createElement("img"); img.src = auth.picture; img.alt = ""; img.referrerPolicy = "no-referrer"; img.onerror = () => img.remove(); avatar.append(img); }
+    chip.append(avatar, element("span", "account-name", auth.name ? auth.name.split(" ")[0] : auth.email));
+    const out = element("button", "logout-button", "Log out"); out.type = "button";
+    out.addEventListener("click", () => { signOut(); navigate("home"); history.replaceState(null, "", "#home"); });
+    area.replaceChildren(chip, out);
+  } else {
+    const login = element("button", "button login-button", "Log in"); login.type = "button"; login.dataset.view = "login";
+    area.replaceChildren(login);
+  }
+  $("signedInAs").textContent = auth ? "Booking as " + (auth.name ? auth.name + " · " : "") + auth.email : "";
+}
+function showLogin(next = null, reason = "") {
+  afterLogin = next;
+  setText("loginReason", reason || "Log in with Google to book KK9 facilities and follow your bookings.");
+  hideMessage("loginMessage");
+  showPage("login", "");
+  renderGoogleButton();
+}
+function setupGoogle() {
+  if (googleReady) return true;
+  if (!(window.google && google.accounts && google.accounts.id)) return false;
+  google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: onGoogleCredential, auto_select: true, cancel_on_tap_outside: true, use_fedcm_for_prompt: true });
+  googleReady = true;
+  return true;
+}
+let googleWait = null;
+function renderGoogleButton() {
+  if (!setupGoogle()) {
+    if (googleWait) return;
+    showMessage("loginMessage", "Loading Google sign-in…", "loading");
+    let tries = 0;
+    googleWait = setInterval(() => {
+      if (setupGoogle()) { clearInterval(googleWait); googleWait = null; hideMessage("loginMessage"); renderGoogleButton(); }
+      else if (++tries > 40) { clearInterval(googleWait); googleWait = null; showMessage("loginMessage", "Google sign-in could not load. Check your connection, then reload the page."); }
+    }, 250);
+    return;
+  }
+  const box = $("googleButton");
+  if (box.dataset.rendered) return; // Google draws it once; drawing again adds a second button
+  box.dataset.rendered = "1";
+  google.accounts.id.renderButton(box, { theme: "filled_blue", size: "large", shape: "pill", text: "continue_with", width: Math.min(320, box.clientWidth || 320) });
+}
+function onGoogleCredential(response) {
+  if (!response || !response.credential || !setAuth(response.credential)) { showMessage("loginMessage", "Google sign-in did not complete. Please try again."); return; }
+  renderAccount();
+  const next = afterLogin; afterLogin = null;
+  const onLoginPage = pages.login.classList.contains("active");
+  const profileReady = loadProfile();
+  if (next === "details") {
+    if (selectedBlocks().length && isBookable(selectedFacility)) { showDetailsForm(); profileReady.then(fillFromAccount); }
+    else navigate("facilities");
+  } else if (next === "status" || onLoginPage) { navigate("status"); history.replaceState(null, "", "#status"); }
+  else if (pages.status.classList.contains("active")) loadMyBookings(true);
+}
+// Quietly renews an expired login when Google still remembers the person (no click needed).
+function renewLogin() {
+  if (signedIn() || !auth || !setupGoogle()) return;
+  try { google.accounts.id.prompt(); } catch (e) {}
+}
+async function callAccountApi(action, extra = {}) {
+  const response = await fetch(APPS_SCRIPT_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(Object.assign({ action, idToken: auth.credential }, extra)) });
+  let result;
+  try { result = await response.json(); } catch (e) { throw new Error("The booking system did not answer. Please try again in a moment."); }
+  if (!result || !result.success) {
+    const message = (result && result.message) || "Something went wrong.";
+    if (/sign in/i.test(message)) { signOut(false); const err = new Error(message); err.loginExpired = true; throw err; }
+    throw new Error(message);
+  }
+  return result.data;
+}
+async function loadProfile() {
+  if (!signedIn()) return null;
+  try { const data = await callAccountApi("getMyBookings"); myProfile = data.profile; renderMyBookings(data.bookings); return data; } catch (e) { return null; }
+}
+function fillFromAccount() {
+  if (!auth) return;
+  $("email").value = auth.email;
+  const p = myProfile || {};
+  const fill = (id, value) => { if (value && !$(id).value.trim()) $(id).value = value; };
+  // The name from their last booking (as on the matric card) wins over the Google name.
+  if (p.bookerName && $("bookerName").value.trim() === (auth.name || "").trim()) $("bookerName").value = "";
+  fill("bookerName", p.bookerName || auth.name);
+  fill("matricNumber", p.matricNumber); fill("phone", p.phone); fill("organisation", p.organisation);
+  validateEmail();
+}
+const STATUS_STYLE = { PENDING: "pending", APPROVED: "success", REJECTED: "danger", CANCELLED: "muted" };
+async function loadMyBookings(force = false) {
+  const signedOut = !signedIn();
+  $("myBookingsSignedOut").classList.toggle("hidden", !signedOut);
+  $("refreshMyBookings").classList.toggle("hidden", signedOut);
+  if (signedOut) { $("myBookingsList").replaceChildren(); hideMessage("myBookingsMessage"); renewLogin(); return; }
+  if (myBookingsLoaded && !force) return;
+  showMessage("myBookingsMessage", "Loading your bookings…", "loading");
+  try {
+    const data = await callAccountApi("getMyBookings");
+    myProfile = data.profile;
+    renderMyBookings(data.bookings);
+  } catch (error) {
+    if (error.loginExpired) { showLogin("status", "Your login has expired. Log in again to see your bookings."); return; }
+    showMessage("myBookingsMessage", error.message);
+  }
+}
+function renderMyBookings(bookings) {
+  myBookingsLoaded = true;
+  hideMessage("myBookingsMessage");
+  $("myBookingsSignedOut").classList.add("hidden");
+  $("refreshMyBookings").classList.remove("hidden");
+  if (!bookings.length) {
+    const empty = element("section", "panel login-prompt");
+    empty.append(element("h2", "", "No bookings yet"), element("p", "muted", "Bookings you make while logged in as " + auth.email + " appear here."));
+    const go = element("a", "button primary", "Book a facility"); go.href = "#facilities"; go.dataset.view = "facilities"; empty.append(go);
+    $("myBookingsList").replaceChildren(empty); return;
+  }
+  $("myBookingsList").replaceChildren(...bookings.map(bookingCard));
+}
+function bookingCard(b) {
+  const card = element("article", "panel my-booking");
+  const head = element("div", "my-booking-head");
+  const titleBox = element("div", "");
+  titleBox.append(element("h2", "", facilityInfo(b.facility).title), element("p", "small muted", "Booking ID " + b.bookingId));
+  head.append(titleBox, element("span", "pill " + (STATUS_STYLE[b.status] || ""), "● " + (b.status || "UNKNOWN")));
+  const slots = element("ul", "slot-list");
+  slots.append(...b.slots.map(slot => element("li", "", `${dateLabel(slot.date, true)} · ${slot.startTime} - ${slot.endTime}`)));
+  card.append(head, slots);
+  if (b.purpose) card.append(element("p", "small muted", "Purpose: " + b.purpose));
+  if (b.comment) card.append(element("p", "message info my-booking-comment", "Note from JTK: " + b.comment));
+  if (b.canCancel) {
+    const actions = element("div", "my-booking-actions");
+    const cancel = element("button", "button outline danger-outline", "Cancel booking"); cancel.type = "button";
+    cancel.addEventListener("click", () => confirmCancel(b, actions));
+    actions.append(cancel); card.append(actions);
+  }
+  return card;
+}
+function confirmCancel(b, actions) {
+  const yes = element("button", "button danger", "Yes, cancel it"); yes.type = "button";
+  const no = element("button", "button outline", "Keep it"); no.type = "button";
+  const msg = element("p", "small", "Cancel " + b.bookingId + "? This frees the slot for others and cannot be undone here.");
+  actions.replaceChildren(msg, yes, no);
+  no.addEventListener("click", () => loadMyBookings(true));
+  yes.addEventListener("click", async () => {
+    yes.disabled = no.disabled = true; yes.textContent = "Cancelling…";
+    try {
+      const data = await callAccountApi("cancelMyBooking", { bookingId: b.bookingId });
+      renderMyBookings(data.bookings);
+      showMessage("myBookingsMessage", b.bookingId + " was cancelled. A confirmation email is on its way.", "success");
+    } catch (error) {
+      if (error.loginExpired) { showLogin("status", "Your login has expired. Log in again, then cancel the booking."); return; }
+      actions.replaceChildren(element("p", "message error", error.message));
+    }
+  });
+}
+loadAuth();
+renderAccount();
+window.addEventListener("load", () => { setupGoogle(); if (auth && !signedIn()) renewLogin(); });
+
+initializeApp().then(() => { const hash = location.hash.slice(1); if (["home", "facilities", "status", "faq", "contact", "approval", "how", "about", "login"].includes(hash)) navigate(hash); });

@@ -645,3 +645,57 @@ h3 { font-size: 16px; line-height: 1.45; font-weight: 700; }
   .search-field input, .search-field select { background: #fffdf8; }
   .search-field { border-right: 0; }
 }
+
+/* ---------- Login, account and My bookings ---------- */
+.account-area { display: flex; align-items: center; gap: 12px; }
+.login-button { min-height: 40px; padding: 8px 18px; color: #fff; border-color: rgba(255,255,255,.7); background: transparent; }
+.login-button:hover:not(:disabled) { background: rgba(255,255,255,.12); }
+.account-chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border-radius: 999px; color: #fff; background: rgba(255,255,255,.14); font-weight: 700; max-width: 220px; }
+.account-chip:hover { text-decoration: none; background: rgba(255,255,255,.22); }
+.account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar { position: relative; display: grid; place-items: center; width: 32px; height: 32px; flex-shrink: 0; border-radius: 50%; overflow: hidden; color: var(--brand-dark); background: var(--accent); font-weight: 700; }
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.logout-button { border: 0; padding: 6px 2px; color: #dfe6f7; background: transparent; font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.logout-button:hover { color: #fff; }
+.login-wrap { display: grid; place-items: center; padding-block: 24px 48px; }
+.login-card { width: 100%; max-width: 460px; display: grid; justify-items: center; gap: 14px; text-align: center; padding: 36px 32px; border-top: 4px solid var(--accent); }
+.login-card h1 { margin: 0; font-size: 26px; line-height: 1.25; color: var(--brand-dark); }
+.login-card p { margin: 0; }
+.login-card .message { width: 100%; margin: 0; }
+.login-logo { width: 72px; height: 72px; }
+.google-button { min-height: 44px; width: 100%; max-width: 320px; display: flex; justify-content: center; }
+.login-points { width: 100%; margin: 4px 0; padding: 14px 18px 14px 34px; text-align: left; color: var(--text); background: var(--blue-soft); border-radius: var(--radius-md); }
+.login-points li + li { margin-top: 6px; }
+.login-prompt { display: grid; justify-items: start; gap: 10px; }
+.login-prompt h2, .login-prompt p { margin: 0; }
+.signed-in-as { margin: -4px 0 16px; padding: 10px 14px; border-radius: var(--radius-md); color: var(--brand-dark); background: var(--brand-light); font-weight: 600; overflow-wrap: anywhere; }
+.signed-in-as:empty { display: none; }
+.form-group input[readonly] { color: var(--muted); background: var(--surface-muted); cursor: not-allowed; }
+#statusPage .section-heading { align-items: flex-start; margin-bottom: 20px; }
+#statusPage .section-heading h1 { margin: 0; }
+#statusPage .section-heading p.page-subtitle { margin: 8px 0 0; font-size: 14px; white-space: normal; }
+.my-bookings { display: grid; gap: 16px; }
+.my-booking { display: grid; gap: 12px; }
+.my-booking-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.my-booking-head h2 { margin: 0; font-size: 18px; color: var(--brand-dark); }
+.my-booking-head p, .my-booking > p { margin: 0; }
+.my-booking .slot-list { margin: 0; }
+.my-booking-comment { margin: 0; }
+.my-booking-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 4px; border-top: 1px solid var(--border); }
+.my-booking-actions p { flex-basis: 100%; margin: 8px 0 0; }
+.pill.danger { color: var(--error); background: var(--error-bg); }
+.pill.muted { color: var(--muted); background: var(--surface-muted); }
+.button.danger { color: #fff; background: var(--error); }
+.button.danger:hover:not(:disabled) { background: #8f1b13; }
+.button.danger-outline { color: var(--error); border-color: var(--error); }
+@media (max-width: 1023px) {
+  .header-actions { display: flex; gap: 8px; }
+  .header-actions > .button.accent { display: none; }
+  .account-name { display: none; }
+  .account-chip { padding: 3px; }
+  .login-button { min-height: 38px; padding: 6px 14px; }
+}
+@media (max-width: 599px) {
+  .login-card { padding: 28px 20px; }
+  .my-booking-head { flex-direction: column; }
+}
