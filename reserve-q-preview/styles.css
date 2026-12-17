@@ -209,6 +209,10 @@ h3 { font-size: 16px; line-height: 1.45; font-weight: 700; }
 .day-tabs button[aria-pressed="true"] { background: var(--brand); color: #fff; }
 .day-tabs small { font-size: 10px; }
 .day-availability-box { min-width: 0; }
+.day-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.day-tools-note { margin: 0; }
+.day-tools-button { flex-shrink: 0; min-height: 40px; padding: 8px 18px; }
+@media (max-width: 640px) { .day-tools { flex-direction: column-reverse; align-items: stretch; } .day-tools-button { width: 100%; min-height: 44px; } }
 .day-title { margin-bottom: 10px; font-size: 13px; font-weight: 600; }
 .availability-grid { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 8px; }
 .slot { min-width: 0; min-height: 44px; padding: 8px 4px; border-radius: 12px; text-align: center; background: #fff; color: var(--text); border: 1px solid var(--border-strong); font-size: 13px; line-height: 18px; font-weight: 600; white-space: nowrap; }

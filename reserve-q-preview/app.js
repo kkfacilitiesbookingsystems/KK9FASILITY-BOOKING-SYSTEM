@@ -417,8 +417,78 @@ function renderAvailabilityMatrix() {
   const container = $("availabilityContainer");
   const tabs = renderDayTabs(dates, selectedDay, day => { selectedDay = day; renderAvailabilityMatrix(); }, true);
   const dayBox = element("div", "day-availability-box");
-  dayBox.append(makeSlots(selectedFacility, selectedDay, currentBookingsByDate[selectedDay], true));
+  dayBox.append(makeDayTools(selectedDay), makeSlots(selectedFacility, selectedDay, currentBookingsByDate[selectedDay], true));
   container.replaceChildren(tabs, dayBox);
+}
+// ---------- "Whole day" button ----------
+// Selects every free slot on the day being viewed. With the one-block-per-day rule, a day that
+// already has a booking in the middle gets its longest free stretch instead, and says what is taken.
+let wholeDayNote = { date: "", text: "" };
+function freeSlotsOn(date) {
+  const facility = selectedFacility, bookings = currentBookingsByDate[date] || [];
+  const open = timeToMinutes(facility.openingTime), close = timeToMinutes(facility.closingTime);
+  const free = [];
+  if (open === null || close === null) return free;
+  for (let start = open; start + SLOT_INTERVAL <= close; start += SLOT_INTERVAL) {
+    if (slotState(bookings, start, start + SLOT_INTERVAL) === "available" && !isPast(date, start)) free.push(start);
+  }
+  return free;
+}
+function freeRuns(free) {
+  const runs = [];
+  for (const start of free) {
+    const run = runs[runs.length - 1];
+    if (run && run[run.length - 1] + SLOT_INTERVAL === start) run.push(start); else runs.push([start]);
+  }
+  return runs;
+}
+function makeDayTools(date) {
+  const tools = element("div", "day-tools");
+  const free = isBookable(selectedFacility) ? freeSlotsOn(date) : [];
+  const chosen = (selectedSlotsByDate[date] || []).length;
+  const pick = wholeDayPick(free), mine = selectedSlotsByDate[date] || [];
+  const allChosen = pick.length > 0 && mine.length === pick.length && pick.every(start => mine.some(s => s.start === timeString(start)));
+  const button = element("button", "button outline day-tools-button", allChosen ? "Clear this day" : "Whole day");
+  button.type = "button";
+  button.disabled = !free.length && !chosen;
+  button.setAttribute("aria-label", (allChosen ? "Clear all selected times on " : "Select the whole day on ") + dateLabel(date));
+  button.addEventListener("click", () => (allChosen ? clearDay(date) : selectWholeDay(date)));
+  const note = element("p", "small muted day-tools-note",
+    wholeDayNote.date === date && wholeDayNote.text ? wholeDayNote.text
+      : free.length ? "Tip: \"Whole day\" selects every free time on " + dateLabel(date) + "." : "No free times left on " + dateLabel(date) + ".");
+  note.setAttribute("aria-live", "polite");
+  tools.append(note, button);
+  return tools;
+}
+// What "Whole day" selects: every free slot, or the longest free stretch under the one-block rule.
+function wholeDayPick(free) {
+  const runs = freeRuns(free);
+  return runs.length > 1 && oneBlockPerDay ? runs.reduce((best, run) => (run.length > best.length ? run : best)) : free;
+}
+function selectWholeDay(date) {
+  const free = freeSlotsOn(date);
+  if (!free.length) return;
+  const runs = freeRuns(free);
+  const pick = wholeDayPick(free);
+  let text;
+  const range = run => timeString(run[0]) + "–" + timeString(run[run.length - 1] + SLOT_INTERVAL);
+  if (runs.length > 1 && oneBlockPerDay) {
+    text = "Selected " + range(pick) + ", the longest free stretch. Other times on this day are already booked or have passed, and each day must be one continuous block.";
+  } else if (runs.length > 1) {
+    text = "Selected all free times: " + runs.map(range).join(", ") + ".";
+  } else {
+    text = "Selected the whole day: " + range(pick) + ".";
+  }
+  selectedSlotsByDate[date] = pick.map(start => ({ start: timeString(start), end: timeString(start + SLOT_INTERVAL) }));
+  wholeDayNote = { date, text };
+  renderAvailabilityMatrix();
+  updateBookingSummary();
+}
+function clearDay(date) {
+  delete selectedSlotsByDate[date];
+  wholeDayNote = { date, text: "Cleared " + dateLabel(date) + "." };
+  renderAvailabilityMatrix();
+  updateBookingSummary();
 }
 function toggleSlot(date, start, end, chip) {
   const slots = selectedSlotsByDate[date] ||= [];
@@ -428,6 +498,8 @@ function toggleSlot(date, start, end, chip) {
   chip.classList.toggle("selected", selected); chip.setAttribute("aria-pressed", String(selected));
   const tabs = $("availabilityContainer").querySelector(".day-tabs");
   if (tabs) tabs.replaceWith(renderDayTabs(rangeDates(selectedStartDate, selectedEndDate), selectedDay, day => { selectedDay = day; renderAvailabilityMatrix(); }, true));
+  const tools = $("availabilityContainer").querySelector(".day-tools");
+  if (tools) { wholeDayNote = { date: "", text: "" }; tools.replaceWith(makeDayTools(date)); }
   updateBookingSummary();
 }
 function selectedBlocks() {
