@@ -97,7 +97,7 @@ h3 { font-size: 16px; line-height: 1.45; font-weight: 700; }
 .notices:empty { display: none; }
 .notices .message { margin-top: 12px; }
 .message { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px 16px; margin-bottom: 16px; font-size: 14px; }
-.message.loading, .message.demo { color: var(--brand); background: var(--brand-light); border-color: #cdd7f5; }
+.message.loading, .message.demo, .message.info { color: var(--brand); background: var(--brand-light); border-color: #cdd7f5; }
 .message.warning { background: var(--warning-bg); color: var(--warning); border-color: #e9c778; }
 .message.success { background: var(--success-bg); color: var(--success); border-color: #a8d9bc; }
 .message.error { background: var(--error-bg); color: var(--error); border-color: #f7c3bd; }

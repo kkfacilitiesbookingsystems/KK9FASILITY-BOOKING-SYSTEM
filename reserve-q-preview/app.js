@@ -2,9 +2,13 @@
 
 // The existing KK9 public availability Sheet and Apps Script endpoint.
 // Keep the facility name and request/response payload contract unchanged.
+const PUBLIC_SHEET_ID = "1dW5ZoThMFzC4LJ_RJ52Ro9cYqLR-tQPIIYbUb8db4gA";
+const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwupW8JXEzS1_eDJsWK-aZapz-qHCuogc9F_qd_84HvhM7ngIFIAYrnAttcEd6J5k3R/exec";
 const SLOT_INTERVAL = 30;
 
-const DEMO_MODE = true;
+const DEMO_MODE = false;
+let contactEmail = "";
+let maxDaysAhead = 0;
 const KL_ZONE = "Asia/Kuala_Lumpur";
 const CATALOG = {
   "DEWAN SRI TANJUNG": { title: "Dewan Sri Tanjung", category: "Hall", filter: "hall" },
@@ -136,7 +140,23 @@ function parseSheetDate(cell) {
   if (usDate) return dateISO(new Date(Number(usDate[3]), Number(usDate[1]) - 1, Number(usDate[2])));
   return "";
 }
-async function fetchGviz() { throw new Error("Live data is not used in this preview."); }
+async function fetchGviz(sheetName) {
+  const url = `https://docs.google.com/spreadsheets/d/${PUBLIC_SHEET_ID}/gviz/tq?sheet=${encodeURIComponent(sheetName)}&tqx=out:json&_=${Date.now()}`;
+  const response = await fetch(url, { cache: "no-store" });
+  if (!response.ok) throw new Error("Google Sheets HTTP " + response.status);
+  const text = await response.text();
+  const data = JSON.parse(text.substring(text.indexOf("(") + 1, text.lastIndexOf(")")));
+  if (!data || !data.table || !Array.isArray(data.table.rows)) throw new Error("Unexpected data from Google Sheets.");
+  return data;
+}
+// The latest day that can be booked (max_days_ahead in Settings), or "" for no limit.
+function lastBookableDay() {
+  return maxDaysAhead > 0 ? dateISO(addDay(parseDateOnly(todayKL()), maxDaysAhead)) : "";
+}
+function applyDateLimits() {
+  const max = lastBookableDay();
+  [$("searchDate"), startDate, endDate].forEach(input => { if (max) input.max = max; else input.removeAttribute("max"); });
+}
 function parseFacilities(data) {
   return data.table.rows.map(row => {
     const cells = row.c || [], facility = String(getCellValue(cells[0])).trim();
@@ -153,6 +173,15 @@ async function checkMaintenanceMode() {
     const settings = new Map(data.table.rows.map(row => [String(getCellValue(row.c?.[0])).trim().toLowerCase(), String(getCellValue(row.c?.[1])).trim()]));
     maintenanceMode = ["true", "1", "yes"].includes((settings.get("maintenance_mode") || "").toLowerCase());
     if (maintenanceMode) showMessage("maintenanceBanner", settings.get("maintenance_notice") || "Bookings are paused for maintenance. Please contact JTK for manual bookings.", "warning");
+    // Set by managers in the admin dashboard (Settings → Booking rules / System).
+    const help = settings.get("help_text") || "";
+    if (help) showMessage("helpBanner", help, "info");
+    const email = settings.get("contact_email") || "";
+    contactEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : "";
+    showContact();
+    const days = parseInt(settings.get("max_days_ahead"), 10);
+    maxDaysAhead = days > 0 ? days : 0;
+    applyDateLimits();
   } catch (error) {
     // Keep the existing system's behavior: public facilities may still be consulted.
     console.error("Maintenance check failed", error);
@@ -362,6 +391,10 @@ async function updateDates(startChanged) {
   if (selectedStartDate < todayKL() || selectedEndDate < selectedStartDate) {
     $("availabilityContainer").replaceChildren(element("p", "message error", "Choose today or a future date and an end date on or after the start date.")); return;
   }
+  const lastDay = lastBookableDay();
+  if (lastDay && selectedEndDate > lastDay) {
+    $("availabilityContainer").replaceChildren(element("p", "message error", `Bookings can be made up to ${maxDaysAhead} days ahead (until ${dateLabel(lastDay, true)}). Choose an earlier date.`)); return;
+  }
   $("availabilityContainer").replaceChildren(element("p", "message loading", "Loading availability…"));
   try {
     const bookings = await fetchBookings(selectedFacility, selectedStartDate, selectedEndDate);
@@ -440,8 +473,10 @@ async function submitBooking(event) {
   if (["purpose", "bookerName", "matricNumber", "email", "phone", "organisation"].some(key => !payload[key])) { showMessage("submissionMessage", "Complete all required fields before submitting."); return; }
   submitting = true; $("submitButton").disabled = true; setText("submitButton", "Submitting booking…"); hideMessage("submissionMessage");
   try {
-    const result = { success: true, bookingId: "DEMO-RESERVE-Q-001", ...payload };
-    if (!result.success) throw new Error(result.message || "Failed to submit booking.");
+    const response = await fetch(APPS_SCRIPT_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload) });
+    let result;
+    try { result = await response.json(); } catch (e) { throw new Error("The booking system did not answer. Please try again in a moment."); }
+    if (!result || !result.success) throw new Error((result && result.message) || "Failed to submit booking.");
     lastBookingId = result.bookingId;
     setText("confBookingId", result.bookingId);
     setText("confFacility", facilityInfo(result.facility || payload.facility).title);
@@ -483,21 +518,25 @@ $("continueButton").addEventListener("click", showDetailsForm);
 $("email").addEventListener("input", validateEmail); $("email").addEventListener("blur", validateEmail);
 bookingForm.addEventListener("submit", submitBooking);
 $("newBooking").addEventListener("click", () => { setFilter("all"); $("searchName").value = ""; renderFacilities(); navigate("facilities"); });
-// The support form demonstrates the UI until JTK's question endpoint is available.
-if (DEMO_MODE) $("questionPreviewNote").classList.remove("hidden");
+// Questions open the visitor's own email app, addressed to the contact email that
+// managers set in the admin dashboard. Nothing is sent by this page itself.
+function showContact() {
+  const link = $("contactEmailLink");
+  if (contactEmail) { link.href = "mailto:" + contactEmail; link.textContent = contactEmail; $("contactEmailLine").classList.remove("hidden"); }
+  else $("contactEmailLine").classList.add("hidden");
+}
 $("questionForm").addEventListener("submit", event => {
   event.preventDefault();
-  if (!$("questionText").value.trim()) {
+  const question = $("questionText").value.trim();
+  if (!question) {
     showMessage("questionMessage", "Please enter your question.");
     $("questionText").focus();
     return;
   }
-  if (DEMO_MODE) {
-    showMessage("questionMessage", "Demo question submitted. No message was sent to JTK.", "success");
-    event.currentTarget.reset();
-  } else {
-    showMessage("questionMessage", "Question sending is awaiting JTK's contact service. Please try again once it is available.");
-  }
+  if (!contactEmail) { showMessage("questionMessage", "The JTK contact email is not available right now. Please try again later."); return; }
+  const subject = "KK9 facility question" + (lastBookingId ? " – " + lastBookingId : "");
+  location.href = "mailto:" + contactEmail + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(question);
+  showMessage("questionMessage", "Your email app should open with your question. Press Send there to reach JTK.", "success");
 });
 $("faqSearch").addEventListener("input", renderFaq);
 document.querySelectorAll("[data-faq-filter]").forEach(button => button.addEventListener("click", () => { faqFilter = button.dataset.faqFilter; renderFaq(); }));

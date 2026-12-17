@@ -24,7 +24,7 @@
     </div></nav>
   </header>
   <main id="main" tabindex="-1">
-    <div class="shell notices" aria-live="polite"><p id="demoBanner" class="message demo hidden">Demo preview · Bookings are simulated.</p><p id="maintenanceBanner" class="message warning hidden" role="alert"></p><p id="errorMessage" class="message error hidden" role="alert"></p></div>
+    <div class="shell notices" aria-live="polite"><p id="demoBanner" class="message demo hidden">Demo preview · Bookings are simulated.</p><p id="maintenanceBanner" class="message warning hidden" role="alert"></p><p id="helpBanner" class="message info hidden"></p><p id="errorMessage" class="message error hidden" role="alert"></p></div>
     <section id="facilityPage" class="page active" aria-label="Browse facilities">
       <div class="hero">
         <div class="shell hero-inner">
@@ -116,20 +116,19 @@
       <details id="approval" data-category="approval"><summary>How will I know if my booking is approved?</summary><p>Check the email address you entered when booking. JTK reviews your request and sends updates regarding its status.</p></details>
       <details data-category="booking"><summary>Which email address should I use?</summary><p>Your UM student email is preferred. Use an email address you can access for confirmation and status updates.</p></details>
       <details data-category="cancellation"><summary>Can I change or cancel a booking?</summary><p>Contact JTK with your booking ID to request a change or cancellation.</p></details>
-      <details data-category="usage"><summary>When can I use a facility?</summary><p>Current KK9 operating hours are 08:00–23:00. Check live availability for your selected facility and use it only after approval. Follow JTK's facility-specific rules.</p></details>
+      <details data-category="usage"><summary>When can I use a facility?</summary><p>Each facility shows its own operating hours. Check live availability for your selected facility and use it only after approval. Follow JTK's facility-specific rules.</p></details>
       <details data-category="usage"><summary>Who do I contact for manual bookings or problems?</summary><p>Contact the KK9 facility office (JTK) for manual bookings, access and help with your request.</p></details>
       <p id="faqEmpty" class="panel hidden">No matching questions. Try a different search.</p>
       <section class="panel question-panel" id="contact" aria-labelledby="contactTitle">
-        <h2 id="contactTitle">Ask JTK a question</h2><p class="muted">For help with bookings, facility access or other enquiries.</p>
+        <h2 id="contactTitle">Ask JTK a question</h2><p class="muted">For help with bookings, facility access or other enquiries.</p><p id="contactEmailLine" class="muted hidden">You can also email JTK directly at <a id="contactEmailLink" href="#"></a>.</p>
         <form id="questionForm" class="question-form">
-          <div class="form-group"><label for="questionEmail">Email address</label><input id="questionEmail" type="email" name="email" autocomplete="email" placeholder="you@example.com" maxlength="254" required></div>
           <div class="form-group"><label for="questionText">Your question</label><textarea id="questionText" name="question" rows="4" maxlength="2000" placeholder="How can we help?" required></textarea></div>
           <div id="questionMessage" class="message hidden" role="status" aria-live="polite"></div>
-          <div class="question-actions"><p id="questionPreviewNote" class="small muted hidden">Demo form. Questions are simulated.</p><button class="button primary" type="submit">Send question</button></div>
+          <div class="question-actions"><p class="small muted">Opens your email app with your question, addressed to JTK.</p><button class="button primary" type="submit">Email JTK</button></div>
         </form>
       </section>
     </div></div></section>
   </main>
-  <footer class="site-footer"><div class="shell"><div class="footer-grid"><a href="#home" class="brand" data-view="home" aria-label="Reserve-Q home"><img class="kk9-logo" src="assets/kk9-logo.png" alt="KK9 crest" width="44" height="44"><span class="brand-copy"><strong>Reserve-Q</strong><small>KK9 · Universiti Malaya</small></span></a><nav aria-label="Footer navigation"><a href="#contact" data-view="contact">Contact JTK</a></nav></div><p class="copyright">© 2026 Reserve-Q · Universiti Malaya</p></div></footer>
+  <footer class="site-footer"><div class="shell"><div class="footer-grid"><a href="#home" class="brand" data-view="home" aria-label="Reserve-Q home"><img class="kk9-logo" src="assets/kk9-logo.png" alt="KK9 crest" width="44" height="44"><span class="brand-copy"><strong>Reserve-Q</strong><small>KK9 · Universiti Malaya</small></span></a><nav aria-label="Footer navigation"><a href="#contact" data-view="contact">Contact JTK</a> <a href="/privacy/">Privacy</a></nav></div><p class="copyright">© 2026 Reserve-Q · Universiti Malaya</p></div></footer>
 </body>
 </html>
