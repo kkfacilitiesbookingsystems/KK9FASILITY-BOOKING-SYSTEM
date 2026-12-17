@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1b3a8c">
+  <title>Reserve-Q | KK9 Facility Booking</title>
+  <link rel="icon" href="assets/kk9-logo.png">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="site-header">
+    <div class="brand-bar"><div class="shell brand-inner">
+      <a href="#home" class="brand" data-view="home" aria-label="Reserve-Q home">
+        <img class="kk9-logo" src="assets/kk9-logo.png" alt="Kolej Kediaman Tun Syed Zahiruddin crest" width="44" height="44">
+        <span class="brand-copy"><strong>Reserve-Q</strong><small>KK9 · Universiti Malaya</small></span>
+      </a>
+      <div class="header-actions"><a class="button accent" href="#facilities" data-view="facilities">Book now</a></div>
+    </div></div>
+    <nav class="primary-nav" aria-label="Main navigation"><div class="shell nav-inner">
+      <a href="#home" data-view="home" aria-current="page">Home</a><a href="#facilities" data-view="facilities">Facilities</a><a href="#status" data-view="status">Status</a><a href="#faq" data-view="faq">Help &amp; FAQs</a><a href="about.html">About us</a>
+    </div></nav>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="shell notices" aria-live="polite"><p id="demoBanner" class="message demo hidden">Demo preview · Bookings are simulated.</p><p id="maintenanceBanner" class="message warning hidden" role="alert"></p><p id="errorMessage" class="message error hidden" role="alert"></p></div>
+    <section id="facilityPage" class="page active" aria-label="Browse facilities">
+      <div class="hero">
+        <div class="shell hero-inner">
+          <h1>Book a KK9 facility</h1>
+          <p class="hero-subtitle">Skip the queue. Book your kolej facility.</p>
+          <form id="searchForm" class="search-box" role="search" aria-label="Find a facility">
+            
+            <label class="search-field" for="facilityType"><span>Facility type</span><select id="facilityType"><option value="all">All facilities</option><option value="hall">Halls</option><option value="room">Rooms</option><option value="sports">Sports courts</option><option value="other">Other facilities</option></select></label>
+            <label class="search-field" for="searchDate"><span>Date</span><input type="date" id="searchDate" aria-label="Preferred booking date"></label>
+            <label class="search-field facility-search" for="searchName"><span>Facility name</span><input type="search" id="searchName" placeholder="Search facility name"></label>
+            <button type="submit" class="button accent search-button"><img src="assets/icons/search.svg" alt="" width="20" height="20"> <span>Search</span></button>
+          </form>
+        </div>
+      </div>
+      <div class="shell home-content">
+        <section id="facilities" class="facility-section" aria-labelledby="facility-title">
+          <div class="section-heading"><h2 id="facility-title">All facilities</h2><p id="facilityCount" role="status"></p></div>
+          <div class="filter-tabs" role="group" aria-label="Filter facilities">
+            <button type="button" data-filter="all" aria-pressed="true">All</button>
+            <button type="button" data-filter="hall" aria-pressed="false">Halls</button>
+            <button type="button" data-filter="room" aria-pressed="false">Rooms</button>
+            <button type="button" data-filter="sports" aria-pressed="false">Sports</button>
+            <button type="button" data-filter="other" aria-pressed="false">Other</button>
+          </div>
+          <p id="facilityLoading" class="message loading" role="status">Loading facilities…</p>
+          <div id="facilityGrid" class="facility-grid"></div>
+          <p id="emptyFacilities" class="panel empty hidden">No matching facilities. Try another search or choose a different category.</p>
+        </section>
+        <section id="how" class="how-section"><h2>How it works</h2><div class="how-grid">
+          <article class="panel"><span class="number">1</span><h3>Choose a facility</h3><p>Browse spaces and check operating hours.</p></article>
+          <article class="panel"><span class="number">2</span><h3>Pick date &amp; time</h3><p>Select one or more 30-minute slots per day, even non-contiguous ones.</p></article>
+          <article class="panel"><span class="number">3</span><h3>Get confirmation</h3><p>Submit your request and check your email for JTK’s decision.</p></article>
+        </div></section>
+      </div>
+    </section>
+    <section id="facilityDetailPage" class="page shell page-content" aria-labelledby="facilityDetailTitle">
+      <button type="button" class="back-button" data-view="facilities">← Back to facilities</button>
+      <div class="detail-title"><span class="category" id="detailCategory">Facility</span><h1 id="facilityDetailTitle">Facility</h1><p class="muted"><img src="assets/icons/pin-muted.svg" alt="" width="16" height="16"> KK9, Universiti Malaya</p><div class="pill-row"><span id="detailStatus" class="pill success">Open for requests</span><span class="pill pending">JTK approval required</span></div></div>
+      <div id="detailGallery" class="detail-gallery" aria-label="Facility photos"></div>
+      <div class="booking-layout detail-layout">
+        <div class="main-column">
+          <div class="panel facts-grid"><div><span>Hours</span><strong id="detailHours">—</strong></div><div><span>Booking interval</span><strong>30 minutes</strong></div><div><span>Location</span><strong>KK9, UM</strong></div></div>
+          <section class="panel"><div class="section-heading"><h2>Availability</h2><button type="button" class="text-button" id="viewFullCalendar">Full calendar →</button></div><div id="previewDays" class="day-tabs" role="group" aria-label="Preview days"></div><div id="previewAvailability" aria-live="polite"></div><div class="legend"><span><i class="key available"></i>Available</span><span><i class="key booked"></i>Booked</span><span><i class="key pending"></i>Pending</span></div></section>
+          <section class="panel"><h2>Usage guidelines &amp; location</h2><p class="muted">Use the facility only after your request is approved. Contact JTK for the applicable rules and access arrangements.</p><div class="location-info"><img src="assets/icons/pin-muted.svg" alt="" width="22" height="22"> Kolej Kediaman Tun Syed Zahiruddin, Universiti Malaya</div><a class="text-button" href="#faq" data-view="faq">Read booking guidelines →</a></section>
+        </div>
+        <aside class="panel sticky-summary"><h2>Book this facility</h2><dl class="summary-list"><div><dt>Facility</dt><dd id="detailSideName">—</dd></div><div><dt>Operating hours</dt><dd id="detailSideHours">—</dd></div><div><dt>Booking duration</dt><dd>30-minute increments</dd></div></dl><button type="button" class="button primary full" id="detailBookButton">Select date &amp; time</button><a href="#contact" data-view="contact" class="button outline full">Contact JTK</a><p class="small muted center">Requests are reviewed by the facility office. Check your email for updates.</p></aside>
+      </div>
+      <section class="other-facilities"><h2>Other KK9 facilities</h2><div id="relatedGrid" class="facility-grid"></div></section>
+    </section>
+    <section id="bookingPage" class="page shell page-content" aria-labelledby="bookingTitle">
+      <button type="button" class="back-button" id="backToFacilities">← Back to facilities</button>
+      <ol class="stepper" aria-label="Booking progress"><li class="complete"><span><img src="assets/icons/step-check.svg" alt="Completed"></span><b>Facility</b></li><li class="current" aria-current="step"><span>2</span><b>Date &amp; Time</b></li><li><span>3</span><b>Details</b></li><li><span>4</span><b>Done</b></li></ol>
+      <h1 id="bookingTitle">Select date &amp; time</h1>
+      <div class="booking-layout">
+        <div class="main-column">
+          <section class="panel selected-facility"><span class="facility-symbol"><img src="assets/icons/summary-building.svg" alt="" width="40" height="40"></span><div><h2 id="selectedFacilityName">Facility</h2><p class="muted location-line"><img src="assets/icons/pin-muted.svg" alt="" width="16" height="16"> KK9, Universiti Malaya</p><div class="pill-row"><span id="selectedFacilityHours" class="pill">Operating hours</span><span class="pill success">Open for requests</span></div></div></section>
+          <section class="panel"><h2>Select date range</h2><div class="date-row"><div class="form-group"><label for="startDate">Start date</label><input type="date" id="startDate" required></div><div class="form-group"><label for="endDate">End date</label><input type="date" id="endDate" required></div></div></section>
+          <section class="panel"><h2>Select time slots per day</h2><p class="muted">Choose available 30-minute slots across one or more days. Your selections share one booking ID.</p><div class="legend"><span><i class="key available"></i>Available</span><span><i class="key selected"></i>Selected</span><span><i class="key booked"></i>Booked</span><span><i class="key pending"></i>Pending</span></div><div id="availabilityContainer" aria-live="polite"><p class="empty muted">Choose a date to load available time slots.</p></div></section>
+        </div>
+        <aside class="panel sticky-summary" id="bookingSummary"><h2>Booking summary</h2><dl class="summary-list"><div><dt>Facility</dt><dd id="summaryFacility">—</dd></div><div><dt>Dates</dt><dd id="summaryDates">Choose your dates</dd></div><div><dt>Selected slots</dt><dd><ul id="summarySlots" class="slot-list"><li class="muted">No slots selected</li></ul></dd></div></dl><div class="total-row"><span id="summaryCount">Total</span><strong id="summaryHours">0 minutes</strong></div><button type="button" id="continueButton" class="button primary full continue-button" aria-label="Continue to booking details" disabled><span class="desktop-cta">Continue to booking details</span><span class="compact-cta">Continue</span></button><p class="small muted center">JTK approval required.</p></aside>
+      </div>
+    </section>
+    <section id="detailsPage" class="page shell page-content" aria-labelledby="bookingDetailsTitle">
+      <button type="button" class="back-button" id="backToBooking">← Back to date &amp; time</button>
+      <ol class="stepper" aria-label="Booking progress"><li class="complete"><span><img src="assets/icons/step-check.svg" alt="Completed"></span><b>Facility</b></li><li class="complete"><span><img src="assets/icons/step-check.svg" alt="Completed"></span><b>Date &amp; Time</b></li><li class="current" aria-current="step"><span>3</span><b>Details</b></li><li><span>4</span><b>Done</b></li></ol>
+      <h1 id="bookingDetailsTitle">Enter booking details</h1><p id="summaryReviewText" class="muted page-subtitle">Review your slots and provide your contact information.</p>
+      <div class="booking-layout details-layout">
+        <form id="bookingForm" class="panel booking-panel"><h2>Your information</h2>
+          <div class="form-grid"><div class="form-group"><label for="bookerName">Booker Name</label><input type="text" id="bookerName" name="bookerName" required maxlength="120" placeholder="Enter your full name" autocomplete="name"><small>As it appears on your matric card</small></div><div class="form-group"><label for="matricNumber">Matric Number</label><input type="text" id="matricNumber" name="matricNumber" required maxlength="40" placeholder="e.g. 24001958"></div>
+          <div class="form-group"><label for="email">Email (UM student email preferred)</label><input type="email" id="email" name="email" required maxlength="254" placeholder="username@siswa.um.edu.my" autocomplete="email" aria-describedby="emailError"><small id="emailError" class="field-error hidden">Please enter a valid email address, for example username@siswa.um.edu.my.</small></div><div class="form-group"><label for="phone">Phone Number</label><input type="tel" id="phone" name="phone" required maxlength="30" placeholder="e.g. 012-345 6789" autocomplete="tel"><small>We may contact you about your booking.</small></div>
+          <div class="form-group full-width"><label for="organisation">Organisation / Bureau</label><input type="text" id="organisation" name="organisation" required maxlength="120" placeholder="Enter your club, bureau or organisation"></div><div class="form-group full-width"><label for="purpose">Purpose / Usage</label><textarea id="purpose" name="purpose" required maxlength="2000" rows="4" placeholder="Briefly describe how you will use the facility"></textarea></div></div>
+          <label class="agreement"><input id="agree" type="checkbox" required> <span>I will follow the KK9 facility usage guidelines and understand this request stays PENDING until approved.</span></label>
+          <div id="submissionMessage" class="message error hidden" role="alert"></div><div class="form-actions"><button type="button" class="button outline" id="formBack">Back</button><button type="submit" class="button primary submit-button" id="submitButton">Submit booking request</button></div>
+        </form>
+        <aside class="panel sticky-summary details-summary"><div class="section-heading"><h2>Booking summary</h2><button type="button" class="text-button" id="editBooking">Edit</button></div><dl class="summary-list"><div><dt>Facility</dt><dd id="detailsFacility">—</dd></div><div><dt>Requested slots</dt><dd><ul class="slot-list" id="detailsSlots"></ul></dd></div></dl><div class="total-row"><span>Total</span><strong id="detailsHours">—</strong></div></aside>
+      </div>
+    </section>
+    <section id="successPage" class="page shell page-content success-page" aria-labelledby="confirmationTitle"><div class="receipt-content">
+      <ol class="stepper" aria-label="Booking progress"><li class="complete"><span><img src="assets/icons/step-check.svg" alt="Completed"></span><b>Facility</b></li><li class="complete"><span><img src="assets/icons/step-check.svg" alt="Completed"></span><b>Date &amp; Time</b></li><li class="complete"><span><img src="assets/icons/step-check.svg" alt="Completed"></span><b>Details</b></li><li class="current" aria-current="step"><span>4</span><b>Done</b></li></ol>
+      <section class="panel confirmation"><span class="success-icon"><img src="assets/icons/success-check.svg" alt="" width="36" height="36"></span><h1 id="confirmationTitle">Booking request submitted!</h1><p id="confirmationMessage" class="muted">Your booking is PENDING. A confirmation email has been sent to the address you provided.</p><div class="booking-id"><span>BOOKING ID</span><strong id="confBookingId">—</strong></div></section>
+      <section class="panel"><div class="section-heading"><h2>Booking details</h2><span class="pill pending">● PENDING</span></div><dl class="receipt-details"><div><dt>Facility</dt><dd id="confFacility"></dd></div><div><dt>Booker name</dt><dd id="confName"></dd></div><div><dt>Email</dt><dd id="confEmail"></dd></div><div><dt>Organisation</dt><dd id="confOrg"></dd></div><div><dt>Purpose</dt><dd id="confPurpose"></dd></div><div><dt>Requested slots</dt><dd><ul id="confSlotsList"></ul></dd></div></dl></section>
+      <section class="panel"><h2>What happens next</h2><ol class="next-steps"><li>The facility office reviews your request.</li><li>You receive an email once the status changes.</li><li>Keep your Booking ID handy when you use the facility.</li></ol></section>
+      <div class="confirmation-actions"><button type="button" class="button primary" id="newBooking">Make another booking</button><a href="#status" data-view="status" class="button outline">Booking status</a></div>
+    </div></section>
+    <section id="statusPage" class="page shell page-content" aria-labelledby="statusTitle"><div class="receipt-content"><h1 id="statusTitle">Booking status</h1><p class="muted page-subtitle">Follow your booking through email updates from the KK9 facility office.</p><section class="panel"><h2>Check your booking</h2><p>After submitting your request, save the booking ID and check the email address you entered. Requests start as PENDING and may be approved or rejected by JTK.</p><div id="recentBooking" class="booking-id hidden"><span>LAST REQUEST IN THIS SESSION</span><strong id="latestBookingId"></strong></div><p class="muted">If you need a status update or want to amend a request, contact JTK and provide your booking ID.</p><a href="#contact" class="button primary" data-view="contact">Contact JTK</a></section></div></section>
+    <section id="faqPage" class="page" aria-labelledby="faqTitle"><div class="faq-hero"><div class="shell"><div class="faq-heading"><div><h1 id="faqTitle">Help &amp; FAQs</h1><p class="muted">Find answers about booking, approval and facility use.</p></div><a class="button outline" href="#contact" data-view="contact">Ask a question</a></div><label class="faq-search"><img src="assets/icons/faq-search.svg" alt="" width="22" height="22"><input id="faqSearch" type="search" placeholder="Search questions" aria-label="Search questions"></label></div></div><div class="shell faq-layout"><aside class="panel faq-categories" aria-label="FAQ categories"><p class="small muted">Categories</p><button class="active" type="button" data-faq-filter="all">All questions</button><button type="button" data-faq-filter="booking">Booking</button><button type="button" data-faq-filter="approval">Approval</button><button type="button" data-faq-filter="cancellation">Cancellation</button><button type="button" data-faq-filter="usage">Usage rules</button></aside><div class="faq-items" id="faqItems">
+      <details data-category="booking" open><summary>How do I book a facility?</summary><p>Choose a facility, pick your start and end dates, select the time slots you need and submit your details. Your request is PENDING until reviewed.</p></details>
+      <details data-category="booking"><summary>Can I book more than one time slot in a single request?</summary><p>Yes. Select any available 30-minute slots for each day. Non-contiguous selections are submitted under the same booking reference.</p></details>
+      <details id="approval" data-category="approval"><summary>How will I know if my booking is approved?</summary><p>Check the email address you entered when booking. JTK reviews your request and sends updates regarding its status.</p></details>
+      <details data-category="booking"><summary>Which email address should I use?</summary><p>Your UM student email is preferred. Use an email address you can access for confirmation and status updates.</p></details>
+      <details data-category="cancellation"><summary>Can I change or cancel a booking?</summary><p>Contact JTK with your booking ID to request a change or cancellation.</p></details>
+      <details data-category="usage"><summary>When can I use a facility?</summary><p>Current KK9 operating hours are 08:00–23:00. Check live availability for your selected facility and use it only after approval. Follow JTK's facility-specific rules.</p></details>
+      <details data-category="usage"><summary>Who do I contact for manual bookings or problems?</summary><p>Contact the KK9 facility office (JTK) for manual bookings, access and help with your request.</p></details>
+      <p id="faqEmpty" class="panel hidden">No matching questions. Try a different search.</p>
+      <section class="panel question-panel" id="contact" aria-labelledby="contactTitle">
+        <h2 id="contactTitle">Ask JTK a question</h2><p class="muted">For help with bookings, facility access or other enquiries.</p>
+        <form id="questionForm" class="question-form">
+          <div class="form-group"><label for="questionEmail">Email address</label><input id="questionEmail" type="email" name="email" autocomplete="email" placeholder="you@example.com" maxlength="254" required></div>
+          <div class="form-group"><label for="questionText">Your question</label><textarea id="questionText" name="question" rows="4" maxlength="2000" placeholder="How can we help?" required></textarea></div>
+          <div id="questionMessage" class="message hidden" role="status" aria-live="polite"></div>
+          <div class="question-actions"><p id="questionPreviewNote" class="small muted hidden">Demo form. Questions are simulated.</p><button class="button primary" type="submit">Send question</button></div>
+        </form>
+      </section>
+    </div></div></section>
+  </main>
+  <footer class="site-footer"><div class="shell"><div class="footer-grid"><a href="#home" class="brand" data-view="home" aria-label="Reserve-Q home"><img class="kk9-logo" src="assets/kk9-logo.png" alt="KK9 crest" width="44" height="44"><span class="brand-copy"><strong>Reserve-Q</strong><small>KK9 · Universiti Malaya</small></span></a><nav aria-label="Footer navigation"><a href="#contact" data-view="contact">Contact JTK</a></nav></div><p class="copyright">© 2026 Reserve-Q · Universiti Malaya</p></div></footer>
+</body>
+</html>

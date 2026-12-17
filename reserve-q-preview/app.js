@@ -1,0 +1,504 @@
+"use strict";
+
+// The existing KK9 public availability Sheet and Apps Script endpoint.
+// Keep the facility name and request/response payload contract unchanged.
+const SLOT_INTERVAL = 30;
+
+const DEMO_MODE = true;
+const KL_ZONE = "Asia/Kuala_Lumpur";
+const CATALOG = {
+  "DEWAN SRI TANJUNG": { title: "Dewan Sri Tanjung", category: "Hall", filter: "hall" },
+  "BILIK TEKNIKAL": { title: "Bilik Teknikal", category: "Room", filter: "room" },
+  "STOR SUKAN": { title: "Stor Sukan", category: "Storage", filter: "other" },
+  "COURT FUTSAL": { title: "Court Futsal", category: "Sports court", filter: "sports" },
+  "COURT BOLA JARING/BOLA BALING": { title: "Court Bola Jaring/Bola Baling", category: "Sports court", filter: "sports" },
+  "COURT BOLA KERANJANG": { title: "Court Bola Keranjang", category: "Sports court", filter: "sports" },
+  "COURT BOLA TAMPAR": { title: "Court Bola Tampar", category: "Sports court", filter: "sports" },
+  "COURT TENIS": { title: "Court Tenis", category: "Sports court", filter: "sports" },
+  "COURT SQUASH": { title: "Court Squash", category: "Sports court", filter: "sports" },
+  "COURT TAKRAW": { title: "Court Takraw", category: "Sports court", filter: "sports" },
+  "SURAU": { title: "Surau", category: "Prayer room", filter: "other" }
+};
+// Add ONLY client-supplied, approved facility photos. Each key is the exact Sheet name.
+// Example: "DEWAN SRI TANJUNG": ["assets/facilities/dewan-sri-tanjung-01.jpg"]
+const FACILITY_PHOTOS = {};
+
+const $ = id => document.getElementById(id);
+const pages = Object.fromEntries(["facility", "facilityDetail", "booking", "details", "success", "status", "faq"].map(name => [name, $(name + "Page")]));
+const startDate = $("startDate"), endDate = $("endDate"), bookingForm = $("bookingForm");
+let facilities = [];
+let selectedFacility = null;
+let detailedFacility = null;
+let selectedStartDate = "";
+let selectedEndDate = "";
+let selectedDay = "";
+let currentBookingsByDate = {};
+let selectedSlotsByDate = {};
+let maintenanceMode = false;
+let currentFilter = "all";
+let faqFilter = "all";
+let availabilityRequest = 0;
+let detailRequest = 0;
+let lastBookingId = "";
+let submitting = false;
+
+function element(tag, className, content) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (content !== undefined) node.textContent = content;
+  return node;
+}
+function icon(name, size = 16) {
+  const image = document.createElement("img");
+  image.src = `assets/icons/${name}.svg`;
+  image.alt = "";
+  image.width = size;
+  image.height = size;
+  return image;
+}
+function setText(id, text) { $(id).textContent = text; }
+function showMessage(id, text, kind = "error") {
+  const node = $(id);
+  node.className = "message " + kind;
+  node.textContent = text;
+}
+function hideMessage(id) { $(id).classList.add("hidden"); }
+function normalizeName(name) { return String(name).trim().toUpperCase().replace(/\s*\/\s*/g, "/"); }
+function facilityInfo(name) {
+  const key = normalizeName(name);
+  return CATALOG[key] || { title: name, category: "Facility", filter: "other" };
+}
+function title(facility) { return facilityInfo(facility.facility).title; }
+function hours(facility) {
+  return facility.openingTime && facility.closingTime ? `${facility.openingTime} - ${facility.closingTime}` : "Hours to be confirmed";
+}
+function dateISO(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+function todayKL() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: KL_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date()).filter(p => p.type !== "literal").map(p => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+function parseDateOnly(value) {
+  const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const date = new Date(+match[1], +match[2] - 1, +match[3]);
+  return dateISO(date) === value ? date : null;
+}
+function addDay(date, count) {
+  const result = new Date(date);
+  result.setDate(result.getDate() + count);
+  return result;
+}
+function rangeDates(start, end) {
+  const first = parseDateOnly(start), last = parseDateOnly(end), dates = [];
+  if (!first || !last || first > last) return dates;
+  for (let date = first; date <= last; date = addDay(date, 1)) dates.push(dateISO(date));
+  return dates;
+}
+function dateLabel(date, includeYear = false) {
+  return parseDateOnly(date)?.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", ...(includeYear ? { year: "numeric" } : {}) }) || date;
+}
+function timeToMinutes(value) {
+  const parts = String(value || "").match(/^(\d{1,2}):(\d{2})$/);
+  if (!parts) return null;
+  const h = Number(parts[1]), m = Number(parts[2]);
+  return h >= 0 && h <= 23 && m >= 0 && m < 60 ? h * 60 + m : null;
+}
+function timeString(minutes) { return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`; }
+function currentMinuteKL() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: KL_ZONE, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date()).filter(p => p.type !== "literal").map(p => [p.type, p.value]));
+  return Number(parts.hour) * 60 + Number(parts.minute);
+}
+function getCellValue(cell) { return cell?.f ?? cell?.v ?? ""; }
+function normalizeSheetTime(cell) {
+  if (!cell) return "";
+  if (Array.isArray(cell.v) && cell.v.length >= 2) return timeString(Number(cell.v[0]) * 60 + Number(cell.v[1]));
+  const raw = String(cell.v ?? "").trim();
+  const gviz = raw.match(/^Date\(\d+,\d+,\d+,(\d+),(\d+),(\d+)\)$/);
+  if (gviz) return timeString(Number(gviz[1]) * 60 + Number(gviz[2]));
+  for (const value of [String(cell.f ?? "").trim(), raw]) {
+    const twelveHour = value.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
+    if (twelveHour) return timeString((Number(twelveHour[1]) % 12 + (twelveHour[3].toUpperCase() === "PM" ? 12 : 0)) * 60 + Number(twelveHour[2]));
+    const twentyFourHour = value.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+    if (twentyFourHour) return timeString(Number(twentyFourHour[1]) * 60 + Number(twentyFourHour[2]));
+  }
+  return "";
+}
+function parseSheetDate(cell) {
+  if (!cell) return "";
+  const raw = String(cell.v ?? "");
+  const match = raw.match(/^Date\((\d+),(\d+),(\d+)\)$/);
+  if (match) return dateISO(new Date(Number(match[1]), Number(match[2]), Number(match[3])));
+  const value = String(getCellValue(cell));
+  if (parseDateOnly(value)) return value;
+  const usDate = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (usDate) return dateISO(new Date(Number(usDate[3]), Number(usDate[1]) - 1, Number(usDate[2])));
+  return "";
+}
+async function fetchGviz() { throw new Error("Live data is not used in this preview."); }
+function parseFacilities(data) {
+  return data.table.rows.map(row => {
+    const cells = row.c || [], facility = String(getCellValue(cells[0])).trim();
+    if (!facility || facility.toLowerCase() === "facility") return null;
+    const status = String(getCellValue(cells[3]) || "ACTIVE").trim().toUpperCase();
+    return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE" };
+  }).filter(Boolean);
+}
+function isBookable(facility) { return Boolean(facility && facility.status === "ACTIVE" && !maintenanceMode && timeToMinutes(facility.openingTime) !== null && timeToMinutes(facility.closingTime) > timeToMinutes(facility.openingTime)); }
+async function checkMaintenanceMode() {
+  if (DEMO_MODE) return;
+  try {
+    const data = await fetchGviz("Settings");
+    const settings = new Map(data.table.rows.map(row => [String(getCellValue(row.c?.[0])).trim().toLowerCase(), String(getCellValue(row.c?.[1])).trim()]));
+    maintenanceMode = ["true", "1", "yes"].includes((settings.get("maintenance_mode") || "").toLowerCase());
+    if (maintenanceMode) showMessage("maintenanceBanner", settings.get("maintenance_notice") || "Bookings are paused for maintenance. Please contact JTK for manual bookings.", "warning");
+  } catch (error) {
+    // Keep the existing system's behavior: public facilities may still be consulted.
+    console.error("Maintenance check failed", error);
+  }
+}
+async function initializeApp() {
+  $("searchDate").min = todayKL();
+  if (DEMO_MODE) $("demoBanner").classList.remove("hidden");
+  await checkMaintenanceMode();
+  try {
+    facilities = DEMO_MODE ? Object.keys(CATALOG).map(facility => ({ facility, openingTime: "08:00", closingTime: "23:00", status: "ACTIVE" })) : parseFacilities(await fetchGviz("Facilities"));
+    const order = Object.keys(CATALOG);
+    facilities.sort((a, b) => (order.indexOf(normalizeName(a.facility)) + 1 || 999) - (order.indexOf(normalizeName(b.facility)) + 1 || 999));
+    renderFacilities();
+  } catch (error) {
+    showMessage("errorMessage", "Failed to load facilities. Please try refreshing the page. " + error.message);
+  } finally {
+    hideMessage("facilityLoading");
+  }
+}
+function createMedia(facility, index = 0) {
+  const media = element("div", "facility-media");
+  const placeholder = element("div", "photo-placeholder");
+  placeholder.append(icon("image", 32), element("span", "", "Photo pending"));
+  media.append(placeholder);
+  const src = FACILITY_PHOTOS[normalizeName(facility.facility)]?.[index];
+  if (src) {
+    const image = document.createElement("img");
+    image.className = "actual-photo";
+    image.alt = `${title(facility)} facility photo ${index + 1}`;
+    image.loading = "lazy";
+    image.addEventListener("load", () => placeholder.hidden = true);
+    image.addEventListener("error", () => image.remove());
+    image.src = src;
+    media.append(image);
+  }
+  return media;
+}
+function facilityCard(facility) {
+  const info = facilityInfo(facility.facility);
+  const card = element("article", "facility-card" + (isBookable(facility) ? "" : " inactive"));
+  card.dataset.category = info.filter;
+  const content = element("div", "facility-card-body");
+  const category = element("div", "category");
+  category.append(icon(info.filter === "sports" ? "category-sports" : "category-hall"), element("span", "", info.category));
+  const facts = element("div", "facility-facts"), time = element("span");
+  time.append(icon("clock"), document.createTextNode(hours(facility)));
+  facts.append(time);
+  const actions = element("div", "facility-actions");
+  const view = element("button", "button outline");
+  view.type = "button"; view.append(icon("eye"), document.createTextNode("View"));
+  view.setAttribute("aria-label", `View ${info.title}`); view.addEventListener("click", () => openFacilityDetail(facility));
+  const book = element("button", "button ghost", isBookable(facility) ? "Book now" : "Unavailable");
+  book.type = "button"; book.disabled = !isBookable(facility);
+  book.setAttribute("aria-label", `Book ${info.title}`); book.addEventListener("click", () => openFacility(facility));
+  actions.append(view, book); content.append(category, element("h3", "facility-name", info.title), facts, actions);
+  card.append(createMedia(facility), content);
+  return card;
+}
+function renderFacilities() {
+  const query = $("searchName").value.trim().toLowerCase();
+  const matching = facilities.filter(facility => {
+    const info = facilityInfo(facility.facility);
+    return (currentFilter === "all" || currentFilter === info.filter) && `${info.title} ${facility.facility} ${info.category}`.toLowerCase().includes(query);
+  });
+  $("facilityGrid").replaceChildren(...matching.map(facilityCard));
+  $("emptyFacilities").classList.toggle("hidden", matching.length > 0);
+  setText("facilityCount", `${matching.length} ${matching.length === 1 ? "facility" : "facilities"}`);
+  document.querySelectorAll("[data-filter]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.filter === currentFilter)));
+}
+function setFilter(filter) { currentFilter = filter; $("facilityType").value = filter; renderFacilities(); }
+function setNav(name) {
+  document.querySelectorAll(".primary-nav a").forEach(link => {
+    if (link.dataset.view === name) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+}
+function showPage(name, navigation = name) {
+  Object.entries(pages).forEach(([key, page]) => page.classList.toggle("active", key === name));
+  document.body.classList.toggle("booking-flow", ["booking", "details"].includes(name));
+  setNav(navigation);
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+function navigate(target) {
+  if (target === "home" || target === "facilities" || target === "how") {
+    showPage("facility", target === "facilities" ? "facilities" : "home");
+    if (target === "facilities") $("facilities").scrollIntoView({ block: "start" });
+    if (target === "how") $("how").scrollIntoView({ block: "start" });
+    return;
+  }
+  if (target === "status") { showPage("status", "status"); return; }
+  if (target === "about") { location.assign("about.html"); return; }
+  showPage("faq", "faq");
+  if (target === "approval" || target === "contact") { faqFilter = "all"; $("faqSearch").value = ""; renderFaq(); }
+  if (target === "approval") { $("approval").open = true; $("approval").scrollIntoView({ block: "start" }); }
+  if (target === "contact") $("contact").scrollIntoView({ block: "center" });
+}
+function isPast(date, start) { return date < todayKL() || (date === todayKL() && start < currentMinuteKL()); }
+function slotState(bookings, start, end) {
+  const overlapping = bookings.filter(booking => start < timeToMinutes(booking.end) && end > timeToMinutes(booking.start));
+  if (overlapping.some(booking => booking.status === "APPROVED")) return "booked";
+  if (overlapping.some(booking => booking.status === "PENDING")) return "pending";
+  return "available";
+}
+function parseBookingsForRange(data, facilityName, start, end) {
+  const map = Object.fromEntries(rangeDates(start, end).map(day => [day, []]));
+  for (const row of data.table.rows) {
+    const cells = row.c || [];
+    if (normalizeName(getCellValue(cells[0])) !== normalizeName(facilityName)) continue;
+    const date = parseSheetDate(cells[1]), startTime = normalizeSheetTime(cells[2]), endTime = normalizeSheetTime(cells[3]);
+    const status = String(getCellValue(cells[4])).trim().toUpperCase();
+    if (map[date] && timeToMinutes(startTime) !== null && timeToMinutes(endTime) !== null && ["PENDING", "APPROVED"].includes(status)) map[date].push({ start: startTime, end: endTime, status });
+  }
+  return map;
+}
+async function fetchBookings(facility, start, end) {
+  if (DEMO_MODE) return Object.fromEntries(rangeDates(start, end).map(day => [day, [
+    { start: "09:00", end: "10:00", status: "APPROVED" }, { start: "11:00", end: "12:00", status: "PENDING" }, { start: "16:30", end: "17:30", status: "APPROVED" }, { start: "18:00", end: "19:00", status: "PENDING" }
+  ]]));
+  return parseBookingsForRange(await fetchGviz("Bookings"), facility.facility, start, end);
+}
+function makeSlots(facility, date, bookings, interactive) {
+  const grid = element("div", "availability-grid");
+  const open = timeToMinutes(facility.openingTime), close = timeToMinutes(facility.closingTime);
+  if (open === null || close === null || close <= open) { grid.append(element("p", "muted", "Operating hours are unavailable.")); return grid; }
+  for (let start = open; start + SLOT_INTERVAL <= close; start += SLOT_INTERVAL) {
+    const end = start + SLOT_INTERVAL, first = timeString(start), last = timeString(end);
+    const state = slotState(bookings || [], start, end);
+    const selected = (selectedSlotsByDate[date] || []).some(slot => slot.start === first);
+    const past = state === "available" && isPast(date, start);
+    const display = state === "available" && past ? "past" : state;
+    const chip = element(interactive ? "button" : "span", "slot " + display + (interactive && selected ? " selected" : ""), `${first} - ${last}`);
+    if (interactive) {
+      chip.type = "button";
+      chip.disabled = state !== "available" || past || !isBookable(facility);
+      chip.setAttribute("aria-pressed", String(selected));
+      chip.setAttribute("aria-label", `${dateLabel(date)}, ${first} to ${last}, ${display === "past" ? "elapsed" : state}`);
+      chip.addEventListener("click", () => toggleSlot(date, first, last, chip));
+    } else chip.title = display === "past" ? "Elapsed" : state[0].toUpperCase() + state.slice(1);
+    grid.append(chip);
+  }
+  return grid;
+}
+function renderDayTabs(dates, activeDate, onSelect, showCounts = false) {
+  const tabs = element("div", "day-tabs"); tabs.setAttribute("role", "group"); tabs.setAttribute("aria-label", "Booking dates");
+  for (const date of dates) {
+    const button = element("button", "", dateLabel(date));
+    button.type = "button"; button.setAttribute("aria-pressed", String(date === activeDate));
+    if (showCounts && selectedSlotsByDate[date]?.length) button.append(element("small", "", `(${selectedSlotsByDate[date].length})`));
+    button.addEventListener("click", () => onSelect(date)); tabs.append(button);
+  }
+  return tabs;
+}
+async function openFacilityDetail(facility) {
+  detailedFacility = facility;
+  const request = ++detailRequest;
+  setText("facilityDetailTitle", title(facility)); setText("detailCategory", facilityInfo(facility.facility).category);
+  setText("detailStatus", isBookable(facility) ? "Open for requests" : "Unavailable");
+  $("detailStatus").className = "pill " + (isBookable(facility) ? "success" : "pending");
+  setText("detailHours", hours(facility)); setText("detailSideHours", hours(facility)); setText("detailSideName", title(facility));
+  const photoCount = Math.max(1, Math.min(5, FACILITY_PHOTOS[normalizeName(facility.facility)]?.length || 0));
+  $("detailGallery").classList.toggle("single-photo", photoCount === 1);
+  $("detailGallery").replaceChildren(...Array.from({ length: photoCount }, (_, i) => createMedia(facility, i)));
+  $("detailBookButton").disabled = !isBookable(facility); $("viewFullCalendar").disabled = !isBookable(facility);
+  $("relatedGrid").replaceChildren(...facilities.filter(f => f !== facility).slice(0, 3).map(facilityCard));
+  $("previewDays").replaceChildren(); $("previewAvailability").replaceChildren(element("p", "message loading", "Loading availability…"));
+  showPage("facilityDetail", "facilities");
+  const dates = rangeDates(todayKL(), dateISO(addDay(parseDateOnly(todayKL()), 2)));
+  try {
+    const bookings = await fetchBookings(facility, dates[0], dates.at(-1));
+    if (request !== detailRequest) return;
+    function renderPreview(date) {
+      const tabs = renderDayTabs(dates, date, renderPreview);
+      $("previewDays").replaceChildren(...Array.from(tabs.children));
+      $("previewAvailability").replaceChildren(makeSlots(facility, date, bookings[date], false));
+    }
+    renderPreview(dates[0]);
+  } catch (error) {
+    if (request === detailRequest) $("previewAvailability").replaceChildren(element("p", "message error", "Failed to load availability. Please try again."));
+  }
+}
+function openFacility(facility) {
+  if (!isBookable(facility)) return;
+  selectedFacility = facility;
+  ++availabilityRequest;
+  selectedStartDate = selectedEndDate = selectedDay = "";
+  selectedSlotsByDate = {}; currentBookingsByDate = {};
+  startDate.min = endDate.min = todayKL(); startDate.value = endDate.value = "";
+  setText("selectedFacilityName", title(facility)); setText("selectedFacilityHours", hours(facility));
+  $("availabilityContainer").replaceChildren(element("p", "empty muted", "Choose a date to load available time slots."));
+  bookingForm.reset(); hideMessage("submissionMessage"); validateEmail();
+  updateBookingSummary(); showPage("booking", "facilities");
+  const preferred = $("searchDate").value;
+  if (preferred && preferred >= todayKL()) { startDate.value = endDate.value = preferred; updateDates(true); }
+}
+async function updateDates(startChanged) {
+  const request = ++availabilityRequest;
+  selectedStartDate = startDate.value;
+  if (startChanged && selectedStartDate) endDate.value = selectedStartDate;
+  selectedEndDate = endDate.value;
+  endDate.min = selectedStartDate || todayKL();
+  selectedSlotsByDate = {}; currentBookingsByDate = {}; selectedDay = "";
+  updateBookingSummary();
+  if (!selectedStartDate || !selectedEndDate) {
+    $("availabilityContainer").replaceChildren(element("p", "empty muted", "Choose a valid start and end date.")); return;
+  }
+  if (selectedStartDate < todayKL() || selectedEndDate < selectedStartDate) {
+    $("availabilityContainer").replaceChildren(element("p", "message error", "Choose today or a future date and an end date on or after the start date.")); return;
+  }
+  $("availabilityContainer").replaceChildren(element("p", "message loading", "Loading availability…"));
+  try {
+    const bookings = await fetchBookings(selectedFacility, selectedStartDate, selectedEndDate);
+    if (request !== availabilityRequest) return;
+    currentBookingsByDate = bookings; selectedDay = selectedStartDate; renderAvailabilityMatrix();
+  } catch (error) {
+    if (request === availabilityRequest) $("availabilityContainer").replaceChildren(element("p", "message error", "Failed to load availability. Change the date or try again."));
+  }
+}
+function renderAvailabilityMatrix() {
+  const dates = rangeDates(selectedStartDate, selectedEndDate);
+  if (!dates.length) return;
+  const container = $("availabilityContainer");
+  const tabs = renderDayTabs(dates, selectedDay, day => { selectedDay = day; renderAvailabilityMatrix(); }, true);
+  const dayBox = element("div", "day-availability-box");
+  dayBox.append(makeSlots(selectedFacility, selectedDay, currentBookingsByDate[selectedDay], true));
+  container.replaceChildren(tabs, dayBox);
+}
+function toggleSlot(date, start, end, chip) {
+  const slots = selectedSlotsByDate[date] ||= [];
+  const index = slots.findIndex(slot => slot.start === start);
+  if (index >= 0) slots.splice(index, 1); else slots.push({ start, end });
+  const selected = index < 0;
+  chip.classList.toggle("selected", selected); chip.setAttribute("aria-pressed", String(selected));
+  const tabs = $("availabilityContainer").querySelector(".day-tabs");
+  if (tabs) tabs.replaceWith(renderDayTabs(rangeDates(selectedStartDate, selectedEndDate), selectedDay, day => { selectedDay = day; renderAvailabilityMatrix(); }, true));
+  updateBookingSummary();
+}
+function selectedBlocks() {
+  const blocks = [];
+  for (const date of Object.keys(selectedSlotsByDate).sort()) {
+    const slots = [...selectedSlotsByDate[date]].sort((a,b) => timeToMinutes(a.start) - timeToMinutes(b.start));
+    if (!slots.length) continue;
+    let block = { date, startTime: slots[0].start, endTime: slots[0].end };
+    for (const slot of slots.slice(1)) {
+      if (slot.start === block.endTime) block.endTime = slot.end;
+      else { blocks.push(block); block = { date, startTime: slot.start, endTime: slot.end }; }
+    }
+    blocks.push(block);
+  }
+  return blocks;
+}
+function durationLabel(minutes) {
+  const h = Math.floor(minutes / 60), m = minutes % 60;
+  return [h ? `${h} ${h === 1 ? "hour" : "hours"}` : "", m || !h ? `${m} min` : ""].filter(Boolean).join(" ");
+}
+function updateBookingSummary() {
+  const blocks = selectedBlocks(), count = Object.values(selectedSlotsByDate).reduce((total, slots) => total + slots.length, 0);
+  setText("summaryFacility", selectedFacility ? title(selectedFacility) : "—");
+  setText("summaryDates", selectedStartDate && selectedEndDate ? selectedStartDate === selectedEndDate ? dateLabel(selectedStartDate, true) : `${dateLabel(selectedStartDate)} – ${dateLabel(selectedEndDate, true)}` : "Choose your dates");
+  $("summarySlots").replaceChildren(...(blocks.length ? blocks.map(slot => element("li", "", `${dateLabel(slot.date)} · ${slot.startTime} - ${slot.endTime}`)) : [element("li", "muted", "No slots selected")]));
+  setText("summaryCount", count ? `${count} ${count === 1 ? "slot" : "slots"} selected` : "Total"); setText("summaryHours", durationLabel(count * SLOT_INTERVAL));
+  $("continueButton").disabled = !count || !isBookable(selectedFacility);
+}
+function showDetailsForm() {
+  const blocks = selectedBlocks();
+  if (!blocks.length || !isBookable(selectedFacility)) return;
+  const minutes = Object.values(selectedSlotsByDate).reduce((total, slots) => total + slots.length * SLOT_INTERVAL, 0);
+  setText("detailsFacility", title(selectedFacility)); setText("detailsHours", durationLabel(minutes));
+  $("detailsSlots").replaceChildren(...blocks.map(slot => element("li", "", `${dateLabel(slot.date)} · ${slot.startTime} - ${slot.endTime}`)));
+  showPage("details", "facilities");
+}
+function validateEmail() {
+  const input = $("email"), value = input.value.trim(), valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  input.setCustomValidity(value && !valid ? "Please enter a valid email address." : "");
+  input.setAttribute("aria-invalid", String(Boolean(value && !valid)));
+  $("emailError").classList.toggle("hidden", !value || valid);
+  return valid;
+}
+async function submitBooking(event) {
+  event.preventDefault();
+  if (submitting || !validateEmail() || !bookingForm.reportValidity()) return;
+  const dateSlots = selectedBlocks();
+  if (!dateSlots.length || !isBookable(selectedFacility)) { showMessage("submissionMessage", "Your selection is no longer available. Choose your date and time again."); return; }
+  const payload = { action: "submitBooking", dateSlots, facility: selectedFacility.facility, purpose: $("purpose").value.trim(), bookerName: $("bookerName").value.trim(), matricNumber: $("matricNumber").value.trim(), email: $("email").value.trim(), phone: $("phone").value.trim(), organisation: $("organisation").value.trim() };
+  if (["purpose", "bookerName", "matricNumber", "email", "phone", "organisation"].some(key => !payload[key])) { showMessage("submissionMessage", "Complete all required fields before submitting."); return; }
+  submitting = true; $("submitButton").disabled = true; setText("submitButton", "Submitting booking…"); hideMessage("submissionMessage");
+  try {
+    const result = { success: true, bookingId: "DEMO-RESERVE-Q-001", ...payload };
+    if (!result.success) throw new Error(result.message || "Failed to submit booking.");
+    lastBookingId = result.bookingId;
+    setText("confBookingId", result.bookingId);
+    setText("confFacility", facilityInfo(result.facility || payload.facility).title);
+    setText("confName", result.bookerName || payload.bookerName); setText("confEmail", result.email || payload.email);
+    setText("confOrg", result.organisation || payload.organisation); setText("confPurpose", payload.purpose);
+    $("confSlotsList").replaceChildren(...(result.dateSlots || dateSlots).map(slot => element("li", "", `${dateLabel(slot.date, true)} · ${slot.startTime} - ${slot.endTime}`)));
+    if (DEMO_MODE) setText("confirmationMessage", "Demo request complete. No real booking or email was sent.");
+    $("recentBooking").classList.remove("hidden"); setText("latestBookingId", lastBookingId);
+    showPage("success", "status");
+  } catch (error) {
+    showMessage("submissionMessage", "Submission failed: " + error.message);
+  } finally { submitting = false; $("submitButton").disabled = false; setText("submitButton", "Submit booking request"); }
+}
+function renderFaq() {
+  const search = $("faqSearch").value.trim().toLowerCase();
+  let count = 0;
+  document.querySelectorAll("#faqItems details").forEach(item => {
+    const visible = (faqFilter === "all" || item.dataset.category === faqFilter) && item.textContent.toLowerCase().includes(search);
+    item.hidden = !visible; if (visible) count++;
+  });
+  $("faqEmpty").classList.toggle("hidden", count > 0);
+  document.querySelectorAll("[data-faq-filter]").forEach(button => button.classList.toggle("active", button.dataset.faqFilter === faqFilter));
+}
+
+document.addEventListener("click", event => {
+  const link = event.target.closest("[data-view]");
+  if (link) { event.preventDefault(); navigate(link.dataset.view); if (link.dataset.view !== "about") history.replaceState(null, "", "#" + link.dataset.view); }
+});
+$("searchForm").addEventListener("submit", event => { event.preventDefault(); setFilter($("facilityType").value); navigate("facilities"); });
+$("searchName").addEventListener("input", renderFacilities);
+$("facilityType").addEventListener("change", () => setFilter($("facilityType").value));
+document.querySelectorAll("[data-filter]").forEach(button => button.addEventListener("click", () => setFilter(button.dataset.filter)));
+$("detailBookButton").addEventListener("click", () => openFacility(detailedFacility));
+$("viewFullCalendar").addEventListener("click", () => openFacility(detailedFacility));
+$("backToFacilities").addEventListener("click", () => navigate("facilities"));
+startDate.addEventListener("change", () => updateDates(true)); endDate.addEventListener("change", () => updateDates(false));
+$("continueButton").addEventListener("click", showDetailsForm);
+["backToBooking", "formBack", "editBooking"].forEach(id => $(id).addEventListener("click", () => showPage("booking", "facilities")));
+$("email").addEventListener("input", validateEmail); $("email").addEventListener("blur", validateEmail);
+bookingForm.addEventListener("submit", submitBooking);
+$("newBooking").addEventListener("click", () => { setFilter("all"); $("searchName").value = ""; renderFacilities(); navigate("facilities"); });
+// The support form demonstrates the UI until JTK's question endpoint is available.
+if (DEMO_MODE) $("questionPreviewNote").classList.remove("hidden");
+$("questionForm").addEventListener("submit", event => {
+  event.preventDefault();
+  if (!$("questionText").value.trim()) {
+    showMessage("questionMessage", "Please enter your question.");
+    $("questionText").focus();
+    return;
+  }
+  if (DEMO_MODE) {
+    showMessage("questionMessage", "Demo question submitted. No message was sent to JTK.", "success");
+    event.currentTarget.reset();
+  } else {
+    showMessage("questionMessage", "Question sending is awaiting JTK's contact service. Please try again once it is available.");
+  }
+});
+$("faqSearch").addEventListener("input", renderFaq);
+document.querySelectorAll("[data-faq-filter]").forEach(button => button.addEventListener("click", () => { faqFilter = button.dataset.faqFilter; renderFaq(); }));
+initializeApp().then(() => { const hash = location.hash.slice(1); if (["home", "facilities", "status", "faq", "contact", "approval", "how", "about"].includes(hash)) navigate(hash); });
