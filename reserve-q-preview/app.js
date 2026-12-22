@@ -42,6 +42,8 @@ let selectedEndDate = "";
 let selectedDay = "";
 let currentBookingsByDate = {};
 let selectedSlotsByDate = {};
+let heldSlots = {}; // The selection while new dates are being loaded or corrected.
+let maxBlocksPerBooking = 0; // Booking rules limit; 0 = not known, the server still checks.
 let maintenanceMode = false;
 let currentFilter = "all";
 let faqFilter = "all";
@@ -186,6 +188,8 @@ async function checkMaintenanceMode() {
     const days = parseInt(settings.get("max_days_ahead"), 10);
     maxDaysAhead = days > 0 ? days : 0;
     oneBlockPerDay = !["false", "0", "no"].includes((settings.get("one_block_per_day") || "").toLowerCase());
+    const blocks = parseInt(settings.get("max_slots_per_booking"), 10);
+    maxBlocksPerBooking = blocks > 0 ? blocks : 0;
     updateBookingSummary();
     applyDateLimits();
   } catch (error) {
@@ -318,14 +322,15 @@ function makeSlots(facility, date, bookings, interactive) {
     const end = start + SLOT_INTERVAL, first = timeString(start), last = timeString(end);
     const state = slotState(bookings || [], start, end);
     const selected = (selectedSlotsByDate[date] || []).some(slot => slot.start === first);
-    const past = state === "available" && isPast(date, start);
-    const display = state === "available" && past ? "past" : state;
+    const past = state !== "booked" && isPast(date, start);
+    const display = past ? "past" : state;
     const chip = element(interactive ? "button" : "span", "slot " + display + (interactive && selected ? " selected" : ""), `${first} - ${last}`);
     if (interactive) {
       chip.type = "button";
-      chip.disabled = state !== "available" || past || !isBookable(facility);
+      // Only approved bookings block a time; a pending request can still be requested by others.
+      chip.disabled = state === "booked" || past || !isBookable(facility);
       chip.setAttribute("aria-pressed", String(selected));
-      chip.setAttribute("aria-label", `${dateLabel(date)}, ${first} to ${last}, ${display === "past" ? "elapsed" : state}`);
+      chip.setAttribute("aria-label", `${dateLabel(date)}, ${first} to ${last}, ${display === "past" ? "elapsed" : state === "pending" ? "requested by someone else, still open" : state}`);
       chip.addEventListener("click", () => toggleSlot(date, first, last, chip));
     } else chip.title = display === "past" ? "Elapsed" : state[0].toUpperCase() + state.slice(1);
     grid.append(chip);
@@ -375,38 +380,65 @@ function openFacility(facility) {
   selectedFacility = facility;
   ++availabilityRequest;
   selectedStartDate = selectedEndDate = selectedDay = "";
-  selectedSlotsByDate = {}; currentBookingsByDate = {};
+  selectedSlotsByDate = {}; heldSlots = {}; currentBookingsByDate = {};
+  setDateError(""); hideMessage("selectionNotice");
   startDate.min = endDate.min = todayKL(); startDate.value = endDate.value = "";
   setText("selectedFacilityName", title(facility)); setText("selectedFacilityHours", hours(facility));
   $("availabilityContainer").replaceChildren(element("p", "empty muted", "Choose a date to load available time slots."));
-  bookingForm.reset(); hideMessage("submissionMessage"); validateEmail();
+  bookingForm.reset(); hideMessage("submissionMessage"); validateEmail(); validateMatric();
   updateBookingSummary(); showPage("booking", "facilities");
   const preferred = $("searchDate").value;
   if (preferred && preferred >= todayKL()) { startDate.value = endDate.value = preferred; updateDates(true); }
 }
+function setDateError(text) {
+  if (text) showMessage("dateError", text); else hideMessage("dateError");
+  startDate.setAttribute("aria-invalid", String(Boolean(text))); endDate.setAttribute("aria-invalid", String(Boolean(text)));
+}
+function dateRangeProblem() {
+  if (!selectedStartDate || !selectedEndDate) return "";
+  if (selectedStartDate < todayKL()) return "Choose today or a future date.";
+  if (selectedEndDate < selectedStartDate) return "The end date is before the start date. Choose an end date on or after the start date.";
+  const lastDay = lastBookableDay();
+  if (lastDay && selectedEndDate > lastDay) return `Bookings can be made up to ${maxDaysAhead} days ahead (until ${dateLabel(lastDay, true)}). Choose an earlier date.`;
+  return "";
+}
+// After the dates change: keep every selected time that is still possible, and say which were removed.
+function restoreSelection() {
+  const removed = {};
+  for (const [date, slots] of Object.entries(heldSlots)) {
+    const free = currentBookingsByDate[date] ? freeSlotsOn(date) : [];
+    const keep = slots.filter(s => free.includes(timeToMinutes(s.start))), gone = slots.filter(s => !keep.includes(s));
+    if (keep.length) selectedSlotsByDate[date] = keep;
+    if (gone.length) removed[date] = gone;
+  }
+  heldSlots = {};
+  const lost = selectedBlocks(removed);
+  if (lost.length) showMessage("selectionNotice", "Removed from your selection (outside the new dates, or no longer free): " + lost.map(b => `${dateLabel(b.date)} ${b.startTime}–${b.endTime}`).join(", ") + ".", "warning");
+}
 async function updateDates(startChanged) {
   const request = ++availabilityRequest;
+  const wasOneDay = selectedStartDate === selectedEndDate;
+  if (Object.values(selectedSlotsByDate).some(slots => slots.length)) heldSlots = selectedSlotsByDate;
   selectedStartDate = startDate.value;
-  if (startChanged && selectedStartDate) endDate.value = selectedStartDate;
+  // A new start date also moves the end date, unless that would drop selected days or shorten a chosen range.
+  if (startChanged && selectedStartDate && (!endDate.value || endDate.value < selectedStartDate || (wasOneDay && !Object.keys(heldSlots).length))) endDate.value = selectedStartDate;
   selectedEndDate = endDate.value;
   endDate.min = selectedStartDate || todayKL();
   selectedSlotsByDate = {}; currentBookingsByDate = {}; selectedDay = "";
+  hideMessage("selectionNotice");
+  const problem = dateRangeProblem();
+  setDateError(problem);
   updateBookingSummary();
-  if (!selectedStartDate || !selectedEndDate) {
-    $("availabilityContainer").replaceChildren(element("p", "empty muted", "Choose a valid start and end date.")); return;
-  }
-  if (selectedStartDate < todayKL() || selectedEndDate < selectedStartDate) {
-    $("availabilityContainer").replaceChildren(element("p", "message error", "Choose today or a future date and an end date on or after the start date.")); return;
-  }
-  const lastDay = lastBookableDay();
-  if (lastDay && selectedEndDate > lastDay) {
-    $("availabilityContainer").replaceChildren(element("p", "message error", `Bookings can be made up to ${maxDaysAhead} days ahead (until ${dateLabel(lastDay, true)}). Choose an earlier date.`)); return;
+  if (!selectedStartDate || !selectedEndDate || problem) {
+    $("availabilityContainer").replaceChildren(element("p", "empty muted", "Choose a valid start and end date to see the time slots.")); return;
   }
   $("availabilityContainer").replaceChildren(element("p", "message loading", "Loading availability…"));
   try {
     const bookings = await fetchBookings(selectedFacility, selectedStartDate, selectedEndDate);
     if (request !== availabilityRequest) return;
-    currentBookingsByDate = bookings; selectedDay = selectedStartDate; renderAvailabilityMatrix();
+    currentBookingsByDate = bookings; restoreSelection();
+    selectedDay = Object.keys(selectedSlotsByDate).sort()[0] || selectedStartDate;
+    renderAvailabilityMatrix(); updateBookingSummary();
   } catch (error) {
     if (request === availabilityRequest) $("availabilityContainer").replaceChildren(element("p", "message error", "Failed to load availability. Change the date or try again."));
   }
@@ -430,7 +462,7 @@ function freeSlotsOn(date) {
   const free = [];
   if (open === null || close === null) return free;
   for (let start = open; start + SLOT_INTERVAL <= close; start += SLOT_INTERVAL) {
-    if (slotState(bookings, start, start + SLOT_INTERVAL) === "available" && !isPast(date, start)) free.push(start);
+    if (slotState(bookings, start, start + SLOT_INTERVAL) !== "booked" && !isPast(date, start)) free.push(start);
   }
   return free;
 }
@@ -502,10 +534,10 @@ function toggleSlot(date, start, end, chip) {
   if (tools) { wholeDayNote = { date: "", text: "" }; tools.replaceWith(makeDayTools(date)); }
   updateBookingSummary();
 }
-function selectedBlocks() {
+function selectedBlocks(byDate = selectedSlotsByDate) {
   const blocks = [];
-  for (const date of Object.keys(selectedSlotsByDate).sort()) {
-    const slots = [...selectedSlotsByDate[date]].sort((a,b) => timeToMinutes(a.start) - timeToMinutes(b.start));
+  for (const date of Object.keys(byDate).sort()) {
+    const slots = [...byDate[date]].sort((a,b) => timeToMinutes(a.start) - timeToMinutes(b.start));
     if (!slots.length) continue;
     let block = { date, startTime: slots[0].start, endTime: slots[0].end };
     for (const slot of slots.slice(1)) {
@@ -520,25 +552,36 @@ function durationLabel(minutes) {
   const h = Math.floor(minutes / 60), m = minutes % 60;
   return [h ? `${h} ${h === 1 ? "hour" : "hours"}` : "", m || !h ? `${m} min` : ""].filter(Boolean).join(" ");
 }
+// Why this selection cannot be booked yet ("" = fine). The server makes the same checks.
+function selectionProblem(blocks) {
+  const gapDays = oneBlockPerDay ? [...new Set(blocks.map(b => b.date).filter((d, i, all) => all.indexOf(d) !== i))] : [];
+  if (gapDays.length) return "Each day must be one continuous block of time. Remove the gaps on " + gapDays.map(d => dateLabel(d)).join(", ") + ", or book the other times separately.";
+  if (maxBlocksPerBooking && blocks.length > maxBlocksPerBooking) {
+    return `You have selected ${blocks.length} separate ${oneBlockPerDay ? "days" : "times"}, but one booking can have at most ${maxBlocksPerBooking}. Remove some, or book the others separately.`;
+  }
+  return "";
+}
 function updateBookingSummary() {
   const blocks = selectedBlocks(), count = Object.values(selectedSlotsByDate).reduce((total, slots) => total + slots.length, 0);
   setText("summaryFacility", selectedFacility ? title(selectedFacility) : "—");
-  setText("summaryDates", selectedStartDate && selectedEndDate ? selectedStartDate === selectedEndDate ? dateLabel(selectedStartDate, true) : `${dateLabel(selectedStartDate)} – ${dateLabel(selectedEndDate, true)}` : "Choose your dates");
+  setText("summaryDates", dateRangeProblem() ? "Choose valid dates" : selectedStartDate && selectedEndDate ? selectedStartDate === selectedEndDate ? dateLabel(selectedStartDate, true) : `${dateLabel(selectedStartDate)} – ${dateLabel(selectedEndDate, true)}` : "Choose your dates");
   $("summarySlots").replaceChildren(...(blocks.length ? blocks.map(slot => element("li", "", `${dateLabel(slot.date)} · ${slot.startTime} - ${slot.endTime}`)) : [element("li", "muted", "No slots selected")]));
   setText("summaryCount", count ? `${count} ${count === 1 ? "slot" : "slots"} selected` : "Total"); setText("summaryHours", durationLabel(count * SLOT_INTERVAL));
-  // One block per day: name the days whose times have gaps.
-  const gapDays = oneBlockPerDay ? [...new Set(blocks.map(b => b.date).filter((d, i, all) => all.indexOf(d) !== i))] : [];
-  const rule = $("summaryRule");
-  if (gapDays.length) {
-    rule.textContent = "Each day must be one continuous block of time. Remove the gaps on " + gapDays.map(d => dateLabel(d)).join(", ") + ", or book the other times separately.";
-    rule.classList.remove("hidden");
-  } else rule.classList.add("hidden");
-  $("continueButton").disabled = !count || !isBookable(selectedFacility) || gapDays.length > 0;
+  const problem = selectionProblem(blocks), rule = $("summaryRule");
+  rule.textContent = problem; rule.classList.toggle("hidden", !problem);
+  $("continueButton").disabled = !count || !isBookable(selectedFacility) || Boolean(problem);
+  const sharedDays = Object.keys(selectedSlotsByDate).filter(d => (selectedSlotsByDate[d] || []).some(s =>
+    slotState(currentBookingsByDate[d] || [], timeToMinutes(s.start), timeToMinutes(s.end)) === "pending"));
+  const shared = $("summaryShared");
+  if (shared) {
+    shared.textContent = sharedDays.length ? "Someone else has also requested some of these times (" + sharedDays.map(d => dateLabel(d)).join(", ") + "). You can still send your request; JTK will approve one." : "";
+    shared.classList.toggle("hidden", !sharedDays.length);
+  }
 }
 function showDetailsForm() {
   const blocks = selectedBlocks();
   if (!blocks.length || !isBookable(selectedFacility)) return;
-  if (oneBlockPerDay && new Set(blocks.map(b => b.date)).size !== blocks.length) { updateBookingSummary(); return; }
+  if (selectionProblem(blocks)) { updateBookingSummary(); return; }
   const minutes = Object.values(selectedSlotsByDate).reduce((total, slots) => total + slots.length * SLOT_INTERVAL, 0);
   setText("detailsFacility", title(selectedFacility)); setText("detailsHours", durationLabel(minutes));
   $("detailsSlots").replaceChildren(...blocks.map(slot => element("li", "", `${dateLabel(slot.date)} · ${slot.startTime} - ${slot.endTime}`)));
@@ -552,9 +595,19 @@ function validateEmail() {
   $("emailError").classList.toggle("hidden", !value || valid);
   return valid;
 }
+// Digits as on the matric card (e.g. 24001958), or the older style with letters or a slash (e.g. U2102345/1).
+// Keep in step with validateBookerDetails_ in the Apps Script.
+function validateMatric() {
+  const input = $("matricNumber"), value = input.value.trim(), valid = !value || /^[A-Za-z]{0,3}\d{5,12}(\/\d{1,2})?$/.test(value);
+  input.setCustomValidity(valid ? "" : "Please enter a valid matric number, for example 24001958.");
+  input.setAttribute("aria-invalid", String(!valid));
+  $("matricError").classList.toggle("hidden", valid);
+  return valid;
+}
 async function submitBooking(event) {
   event.preventDefault();
   if (!signedIn()) { showLogin("details", "Your login has expired. Log in again to submit. Your details are kept."); return; }
+  validateMatric();
   if (submitting || !validateEmail() || !bookingForm.reportValidity()) return;
   const dateSlots = selectedBlocks();
   if (!dateSlots.length || !isBookable(selectedFacility)) { showMessage("submissionMessage", "Your selection is no longer available. Choose your date and time again."); return; }
@@ -610,6 +663,9 @@ $("continueButton").addEventListener("click", () => { if (signedIn()) showDetail
 ["backToBooking", "formBack", "editBooking"].forEach(id => $(id).addEventListener("click", () => showPage("booking", "facilities")));
 $("refreshMyBookings").addEventListener("click", () => loadMyBookings(true));
 bookingForm.addEventListener("submit", submitBooking);
+// The form's own check would stop an invalid form before submitBooking runs, so keep this up to date while typing.
+$("matricNumber").addEventListener("change", validateMatric);
+$("matricNumber").addEventListener("input", () => { if ($("matricNumber").getAttribute("aria-invalid") === "true") validateMatric(); });
 $("newBooking").addEventListener("click", () => { setFilter("all"); $("searchName").value = ""; renderFacilities(); navigate("facilities"); });
 // Questions are sent by the booking server to the JTK contact email (set by managers in
 // the admin dashboard), with Reply-To set to the visitor's Google address.
@@ -772,7 +828,7 @@ function fillFromAccount() {
   if (p.bookerName && $("bookerName").value.trim() === (auth.name || "").trim()) $("bookerName").value = "";
   fill("bookerName", p.bookerName || auth.name);
   fill("matricNumber", p.matricNumber); fill("phone", p.phone); fill("organisation", p.organisation);
-  validateEmail();
+  validateEmail(); validateMatric();
 }
 const STATUS_STYLE = { PENDING: "pending", APPROVED: "success", REJECTED: "danger", CANCELLED: "muted" };
 async function loadMyBookings(force = false) {
