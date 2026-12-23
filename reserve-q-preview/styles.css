@@ -707,3 +707,17 @@ h3 { font-size: 16px; line-height: 1.45; font-weight: 700; }
   .login-card { padding: 28px 20px; }
   .my-booking-head { flex-direction: column; }
 }
+
+/* Booking form: student / UM staff / outside guest */
+.booker-type { border: 0; margin: 0; padding: 0; min-width: 0; grid-column: 1 / -1; }
+.booker-type legend { padding: 0; margin-bottom: 8px; font-size: 14px; font-weight: 600; }
+.booker-type-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.booker-type-options label { position: relative; cursor: pointer; }
+.booker-type-options input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.booker-type-options span { display: inline-flex; align-items: center; min-height: 44px; padding: 9px 20px; border: 1px solid #b8cceb; border-radius: 999px; font-size: 14px; font-weight: 600; color: var(--brand-dark); background: var(--blue-soft); }
+.booker-type-options input:checked + span { background: var(--accent); border-color: #d4a032; font-weight: 700; }
+.booker-type-options input:focus-visible + span { outline: 3px solid var(--brand); outline-offset: 2px; }
+.booker-type-options input:disabled, .booker-type-options input:disabled + span { cursor: not-allowed; }
+.booker-type-options input:disabled + span { color: var(--muted); background: var(--surface-muted); border-style: dashed; }
+.booker-type small { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.booker-type.hidden, .booker-type small.hidden, .booker-type-options label.hidden { display: none; }

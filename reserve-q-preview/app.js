@@ -168,7 +168,7 @@ function parseFacilities(data) {
     const cells = row.c || [], facility = String(getCellValue(cells[0])).trim();
     if (!facility || facility.toLowerCase() === "facility") return null;
     const status = String(getCellValue(cells[3]) || "ACTIVE").trim().toUpperCase();
-    return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE" };
+    return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE", guests: /^(yes|true)$/i.test(String(getCellValue(cells[4])).trim()) };
   }).filter(Boolean);
 }
 function isBookable(facility) { return Boolean(facility && facility.status === "ACTIVE" && !maintenanceMode && timeToMinutes(facility.openingTime) !== null && timeToMinutes(facility.closingTime) > timeToMinutes(facility.openingTime)); }
@@ -190,6 +190,9 @@ async function checkMaintenanceMode() {
     oneBlockPerDay = !["false", "0", "no"].includes((settings.get("one_block_per_day") || "").toLowerCase());
     const blocks = parseInt(settings.get("max_slots_per_booking"), 10);
     maxBlocksPerBooking = blocks > 0 ? blocks : 0;
+    // Who can book (Settings → Booking rules): staff unless turned off, guests only when turned on.
+    staffBooking = !["false", "0", "no"].includes((settings.get("staff_booking") || "").toLowerCase());
+    guestBooking = ["true", "1", "yes"].includes((settings.get("guest_booking") || "").toLowerCase());
     updateBookingSummary();
     applyDateLimits();
   } catch (error) {
@@ -385,7 +388,7 @@ function openFacility(facility) {
   startDate.min = endDate.min = todayKL(); startDate.value = endDate.value = "";
   setText("selectedFacilityName", title(facility)); setText("selectedFacilityHours", hours(facility));
   $("availabilityContainer").replaceChildren(element("p", "empty muted", "Choose a date to load available time slots."));
-  bookingForm.reset(); hideMessage("submissionMessage"); validateEmail(); validateMatric();
+  bookingForm.reset(); resetBookerType(); hideMessage("submissionMessage"); validateEmail(); validateMatric();
   updateBookingSummary(); showPage("booking", "facilities");
   const preferred = $("searchDate").value;
   if (preferred && preferred >= todayKL()) { startDate.value = endDate.value = preferred; updateDates(true); }
@@ -595,11 +598,51 @@ function validateEmail() {
   $("emailError").classList.toggle("hidden", !value || valid);
   return valid;
 }
+// Student, UM staff or outside guest: the form asks each for different details.
+// Keep the patterns in step with validateBookerDetails_ in the Apps Script.
+const BOOKER_TYPES = {
+  STUDENT: { idLabel: "Matric Number", idHint: "e.g. 24001958", idError: "Please enter a valid matric number, for example 24001958.", pattern: /^[A-Za-z]{0,3}\d{5,12}(\/\d{1,2})?$/, nameNote: "As it appears on your matric card", orgLabel: "Organisation / Bureau", orgHint: "Enter your club, bureau or organisation" },
+  STAFF: { idLabel: "Staff ID", idHint: "As shown on your UM staff card", idError: "Please enter a valid staff ID, as shown on your UM staff card.", pattern: /^(?=.*\d)[A-Za-z0-9][A-Za-z0-9\/-]{2,19}$/, nameNote: "As it appears on your staff card", orgLabel: "Department", orgHint: "Enter your faculty, department or office" },
+  GUEST: { nameNote: "Your full name", orgLabel: "Organisation name", orgHint: "Enter your company, school or organisation" }
+};
+let staffBooking = true, guestBooking = false;
+let bookerType = "STUDENT", bookerTypeChosen = false, typeAnswers = {};
+function bookerTypeAllowed(type) {
+  return type === "STUDENT" || (type === "STAFF" && staffBooking) || (type === "GUEST" && guestBooking && Boolean(selectedFacility && selectedFacility.guests));
+}
+// Each type keeps its own ID and organisation, so a matric number is never left behind as a staff ID.
+function setBookerType(type) {
+  if (!bookerTypeAllowed(type)) type = "STUDENT";
+  if (type !== bookerType) {
+    typeAnswers[bookerType] = { id: $("matricNumber").value, organisation: $("organisation").value };
+    const saved = typeAnswers[type] || {};
+    $("matricNumber").value = saved.id || ""; $("organisation").value = saved.organisation || "";
+    bookerType = type;
+  }
+  renderBookerType();
+}
+function resetBookerType() { bookerType = "STUDENT"; bookerTypeChosen = false; typeAnswers = {}; renderBookerType(); }
+function renderBookerType() {
+  const info = BOOKER_TYPES[bookerType];
+  document.querySelectorAll('input[name="bookerType"]').forEach(input => {
+    input.checked = input.value === bookerType;
+    input.disabled = !bookerTypeAllowed(input.value);
+    input.closest("label").classList.toggle("hidden", (input.value === "STAFF" && !staffBooking) || (input.value === "GUEST" && !guestBooking));
+  });
+  $("bookerTypeGroup").classList.toggle("hidden", !staffBooking && !guestBooking);
+  $("bookerTypeNote").classList.toggle("hidden", !guestBooking || bookerTypeAllowed("GUEST"));
+  setText("bookerNameNote", info.nameNote); setText("organisationLabel", info.orgLabel); $("organisation").placeholder = info.orgHint;
+  $("matricGroup").classList.toggle("hidden", !info.pattern);
+  $("matricNumber").required = Boolean(info.pattern);
+  if (info.pattern) { setText("matricLabel", info.idLabel); $("matricNumber").placeholder = info.idHint; setText("matricError", info.idError); }
+  validateMatric();
+}
 // Digits as on the matric card (e.g. 24001958), or the older style with letters or a slash (e.g. U2102345/1).
 // Keep in step with validateBookerDetails_ in the Apps Script.
 function validateMatric() {
-  const input = $("matricNumber"), value = input.value.trim(), valid = !value || /^[A-Za-z]{0,3}\d{5,12}(\/\d{1,2})?$/.test(value);
-  input.setCustomValidity(valid ? "" : "Please enter a valid matric number, for example 24001958.");
+  const info = BOOKER_TYPES[bookerType];
+  const input = $("matricNumber"), value = input.value.trim(), valid = !value || !info.pattern || info.pattern.test(value);
+  input.setCustomValidity(valid ? "" : info.idError);
   input.setAttribute("aria-invalid", String(!valid));
   $("matricError").classList.toggle("hidden", valid);
   return valid;
@@ -611,8 +654,8 @@ async function submitBooking(event) {
   if (submitting || !validateEmail() || !bookingForm.reportValidity()) return;
   const dateSlots = selectedBlocks();
   if (!dateSlots.length || !isBookable(selectedFacility)) { showMessage("submissionMessage", "Your selection is no longer available. Choose your date and time again."); return; }
-  const payload = { action: "submitBooking", dateSlots, facility: selectedFacility.facility, purpose: $("purpose").value.trim(), bookerName: $("bookerName").value.trim(), matricNumber: $("matricNumber").value.trim(), email: $("email").value.trim(), phone: $("phone").value.trim(), organisation: $("organisation").value.trim(), idToken: auth.credential };
-  if (["purpose", "bookerName", "matricNumber", "email", "phone", "organisation"].some(key => !payload[key])) { showMessage("submissionMessage", "Complete all required fields before submitting."); return; }
+  const payload = { action: "submitBooking", dateSlots, facility: selectedFacility.facility, purpose: $("purpose").value.trim(), bookerType, bookerName: $("bookerName").value.trim(), matricNumber: bookerType === "GUEST" ? "" : $("matricNumber").value.trim(), email: $("email").value.trim(), phone: $("phone").value.trim(), organisation: $("organisation").value.trim(), idToken: auth.credential };
+  if (["purpose", "bookerName", "matricNumber", "email", "phone", "organisation"].some(key => !payload[key] && !(key === "matricNumber" && bookerType === "GUEST"))) { showMessage("submissionMessage", "Complete all required fields before submitting."); return; }
   submitting = true; $("submitButton").disabled = true; setText("submitButton", "Submitting booking…"); hideMessage("submissionMessage");
   try {
     const response = await fetch(APPS_SCRIPT_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload) });
@@ -664,6 +707,7 @@ $("continueButton").addEventListener("click", () => { if (signedIn()) showDetail
 $("refreshMyBookings").addEventListener("click", () => loadMyBookings(true));
 bookingForm.addEventListener("submit", submitBooking);
 // The form's own check would stop an invalid form before submitBooking runs, so keep this up to date while typing.
+document.querySelectorAll('input[name="bookerType"]').forEach(input => input.addEventListener("change", () => { bookerTypeChosen = true; setBookerType(input.value); }));
 $("matricNumber").addEventListener("change", validateMatric);
 $("matricNumber").addEventListener("input", () => { if ($("matricNumber").getAttribute("aria-invalid") === "true") validateMatric(); });
 $("newBooking").addEventListener("click", () => { setFilter("all"); $("searchName").value = ""; renderFacilities(); navigate("facilities"); });
@@ -737,6 +781,7 @@ function signOut(forget = true) {
   try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
   if (forget && had && window.google && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect();
   if (forget) ["bookerName", "matricNumber", "phone", "organisation", "email"].forEach(id => { $(id).value = ""; });
+  if (forget) resetBookerType();
   renderAccount();
 }
 function renderAccount() {
@@ -827,7 +872,11 @@ function fillFromAccount() {
   // The name from their last booking (as on the matric card) wins over the Google name.
   if (p.bookerName && $("bookerName").value.trim() === (auth.name || "").trim()) $("bookerName").value = "";
   fill("bookerName", p.bookerName || auth.name);
-  fill("matricNumber", p.matricNumber); fill("phone", p.phone); fill("organisation", p.organisation);
+  fill("phone", p.phone);
+  // Start as the type they booked as last time, unless they already picked one here.
+  const lastType = BOOKER_TYPES[p.bookerType] ? p.bookerType : "STUDENT";
+  if (!bookerTypeChosen) setBookerType(lastType); else renderBookerType();
+  if (bookerType === lastType) { fill("matricNumber", p.matricNumber); fill("organisation", p.organisation); }
   validateEmail(); validateMatric();
 }
 const STATUS_STYLE = { PENDING: "pending", APPROVED: "success", REJECTED: "danger", CANCELLED: "muted" };
