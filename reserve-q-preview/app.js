@@ -168,7 +168,7 @@ function parseFacilities(data) {
     const cells = row.c || [], facility = String(getCellValue(cells[0])).trim();
     if (!facility || facility.toLowerCase() === "facility") return null;
     const status = String(getCellValue(cells[3]) || "ACTIVE").trim().toUpperCase();
-    return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE", guests: /^(yes|true)$/i.test(String(getCellValue(cells[4])).trim()) };
+    return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE", guests: /^(yes|true)$/i.test(String(getCellValue(cells[4])).trim()), letterRequired: /^(yes|true)$/i.test(String(getCellValue(cells[5])).trim()) };
   }).filter(Boolean);
 }
 function isBookable(facility) { return Boolean(facility && facility.status === "ACTIVE" && !maintenanceMode && timeToMinutes(facility.openingTime) !== null && timeToMinutes(facility.closingTime) > timeToMinutes(facility.openingTime)); }
@@ -359,6 +359,7 @@ async function openFacilityDetail(facility) {
   setText("detailHours", hours(facility)); setText("detailSideHours", hours(facility)); setText("detailSideName", title(facility));
   const photoCount = Math.max(1, Math.min(5, FACILITY_PHOTOS[normalizeName(facility.facility)]?.length || 0));
   $("detailGallery").classList.toggle("single-photo", photoCount === 1);
+  $("detailLetter").classList.toggle("hidden", !facility.letterRequired);
   $("detailGallery").replaceChildren(...Array.from({ length: photoCount }, (_, i) => createMedia(facility, i)));
   $("detailBookButton").disabled = !isBookable(facility); $("viewFullCalendar").disabled = !isBookable(facility);
   $("relatedGrid").replaceChildren(...facilities.filter(f => f !== facility).slice(0, 3).map(facilityCard));
@@ -388,7 +389,7 @@ function openFacility(facility) {
   startDate.min = endDate.min = todayKL(); startDate.value = endDate.value = "";
   setText("selectedFacilityName", title(facility)); setText("selectedFacilityHours", hours(facility));
   $("availabilityContainer").replaceChildren(element("p", "empty muted", "Choose a date to load available time slots."));
-  bookingForm.reset(); resetBookerType(); hideMessage("submissionMessage"); validateEmail(); validateMatric();
+  bookingForm.reset(); resetBookerType(); renderLetter(); hideMessage("submissionMessage"); validateEmail(); validateMatric();
   updateBookingSummary(); showPage("booking", "facilities");
   const preferred = $("searchDate").value;
   if (preferred && preferred >= todayKL()) { startDate.value = endDate.value = preferred; updateDates(true); }
@@ -647,10 +648,49 @@ function validateMatric() {
   $("matricError").classList.toggle("hidden", valid);
   return valid;
 }
+// Application letter: a PDF smaller than 5 MB; needed only where the facility asks for one.
+// Keep the limit in step with MAX_LETTER_BYTES_ in the Apps Script.
+const MAX_LETTER_BYTES = 5 * 1024 * 1024;
+function setLetterError(text) {
+  $("letterFile").setCustomValidity(text); $("letterFile").setAttribute("aria-invalid", String(Boolean(text)));
+  setText("letterError", text); $("letterError").classList.toggle("hidden", !text);
+}
+function renderLetter() {
+  const required = Boolean(selectedFacility && selectedFacility.letterRequired);
+  $("letterFile").required = required;
+  setText("letterNeed", required ? "Required for this facility" : "Optional");
+  $("letterNeed").classList.toggle("required", required);
+  $("letterRemove").classList.toggle("hidden", !$("letterFile").files.length);
+  if (!$("letterFile").files.length) setLetterError("");
+}
+async function checkLetter() {
+  const file = $("letterFile").files[0];
+  renderLetter();
+  if (!file) return true;
+  let problem = "";
+  if (file.size >= MAX_LETTER_BYTES) problem = `This file is ${(file.size / 1048576).toFixed(1)} MB. The letter must be smaller than 5 MB.`;
+  else {
+    try { if (!(await file.slice(0, 1024).text()).includes("%PDF-")) problem = "The letter must be a PDF file."; }
+    catch (e) { problem = "The letter could not be read. Please choose it again."; }
+  }
+  if (file !== $("letterFile").files[0]) return false;
+  setLetterError(problem);
+  return !problem;
+}
+function readLetterData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+    reader.onerror = () => reject(new Error("The letter could not be read. Please choose it again."));
+    reader.readAsDataURL(file);
+  });
+}
 async function submitBooking(event) {
   event.preventDefault();
   if (!signedIn()) { showLogin("details", "Your login has expired. Log in again to submit. Your details are kept."); return; }
+  if (submitting) return;
   validateMatric();
+  await checkLetter();
   if (submitting || !validateEmail() || !bookingForm.reportValidity()) return;
   const dateSlots = selectedBlocks();
   if (!dateSlots.length || !isBookable(selectedFacility)) { showMessage("submissionMessage", "Your selection is no longer available. Choose your date and time again."); return; }
@@ -658,6 +698,8 @@ async function submitBooking(event) {
   if (["purpose", "bookerName", "matricNumber", "email", "phone", "organisation"].some(key => !payload[key] && !(key === "matricNumber" && bookerType === "GUEST"))) { showMessage("submissionMessage", "Complete all required fields before submitting."); return; }
   submitting = true; $("submitButton").disabled = true; setText("submitButton", "Submitting booking…"); hideMessage("submissionMessage");
   try {
+    const letter = $("letterFile").files[0];
+    if (letter) payload.letter = { name: letter.name, data: await readLetterData(letter) };
     const response = await fetch(APPS_SCRIPT_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload) });
     let result;
     try { result = await response.json(); } catch (e) { throw new Error("The booking system did not answer. Please try again in a moment."); }
@@ -671,7 +713,7 @@ async function submitBooking(event) {
     setText("confBookingId", result.bookingId);
     setText("confFacility", facilityInfo(result.facility || payload.facility).title);
     setText("confName", result.bookerName || payload.bookerName); setText("confEmail", result.email || payload.email);
-    setText("confOrg", result.organisation || payload.organisation); setText("confPurpose", payload.purpose);
+    setText("confOrg", result.organisation || payload.organisation); setText("confPurpose", payload.purpose); setText("confLetter", letter ? letter.name : "None");
     $("confSlotsList").replaceChildren(...(result.dateSlots || dateSlots).map(slot => element("li", "", `${dateLabel(slot.date, true)} · ${slot.startTime} - ${slot.endTime}`)));
     if (DEMO_MODE) setText("confirmationMessage", "Demo request complete. No real booking or email was sent.");
     showPage("success", "status");
@@ -708,6 +750,8 @@ $("refreshMyBookings").addEventListener("click", () => loadMyBookings(true));
 bookingForm.addEventListener("submit", submitBooking);
 // The form's own check would stop an invalid form before submitBooking runs, so keep this up to date while typing.
 document.querySelectorAll('input[name="bookerType"]').forEach(input => input.addEventListener("change", () => { bookerTypeChosen = true; setBookerType(input.value); }));
+$("letterFile").addEventListener("change", checkLetter);
+$("letterRemove").addEventListener("click", () => { $("letterFile").value = ""; renderLetter(); $("letterFile").focus(); });
 $("matricNumber").addEventListener("change", validateMatric);
 $("matricNumber").addEventListener("input", () => { if ($("matricNumber").getAttribute("aria-invalid") === "true") validateMatric(); });
 $("newBooking").addEventListener("click", () => { setFilter("all"); $("searchName").value = ""; renderFacilities(); navigate("facilities"); });
