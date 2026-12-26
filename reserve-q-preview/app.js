@@ -27,9 +27,12 @@ const CATALOG = {
   "COURT TAKRAW": { title: "Court Takraw", category: "Sports court", filter: "sports" },
   "SURAU": { title: "Surau", category: "Prayer room", filter: "other" }
 };
-// Add ONLY client-supplied, approved facility photos. Each key is the exact Sheet name.
-// Example: "DEWAN SRI TANJUNG": ["assets/facilities/dewan-sri-tanjung-01.jpg"]
-const FACILITY_PHOTOS = {};
+// Facility photos are added by managers in the admin page (Settings → Facilities) and stored in Google Drive.
+const MAX_FACILITY_PHOTOS = 5;
+function photoSources(id, width) {
+  // The second address is tried when the first one does not load.
+  return [`https://lh3.googleusercontent.com/d/${id}=w${width}`, `https://drive.google.com/thumbnail?id=${id}&sz=w${width}`];
+}
 
 const $ = id => document.getElementById(id);
 const pages = Object.fromEntries(["facility", "facilityDetail", "booking", "details", "success", "status", "faq", "login"].map(name => [name, $(name + "Page")]));
@@ -168,7 +171,7 @@ function parseFacilities(data) {
     const cells = row.c || [], facility = String(getCellValue(cells[0])).trim();
     if (!facility || facility.toLowerCase() === "facility") return null;
     const status = String(getCellValue(cells[3]) || "ACTIVE").trim().toUpperCase();
-    return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE", guests: /^(yes|true)$/i.test(String(getCellValue(cells[4])).trim()), letterRequired: /^(yes|true)$/i.test(String(getCellValue(cells[5])).trim()) };
+    return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE", guests: /^(yes|true)$/i.test(String(getCellValue(cells[4])).trim()), letterRequired: /^(yes|true)$/i.test(String(getCellValue(cells[5])).trim()), photos: (String(getCellValue(cells[6]) || "").match(/[\w-]{20,}/g) || []).slice(0, MAX_FACILITY_PHOTOS) };
   }).filter(Boolean);
 }
 function isBookable(facility) { return Boolean(facility && facility.status === "ACTIVE" && !maintenanceMode && timeToMinutes(facility.openingTime) !== null && timeToMinutes(facility.closingTime) > timeToMinutes(facility.openingTime)); }
@@ -215,20 +218,22 @@ async function initializeApp() {
     hideMessage("facilityLoading");
   }
 }
-function createMedia(facility, index = 0) {
+function createMedia(facility, index = 0, width = 800) {
   const media = element("div", "facility-media");
   const placeholder = element("div", "photo-placeholder");
-  placeholder.append(icon("image", 32), element("span", "", "Photo pending"));
+  placeholder.append(icon("image", 32), element("span", "", "No photo yet"));
   media.append(placeholder);
-  const src = FACILITY_PHOTOS[normalizeName(facility.facility)]?.[index];
-  if (src) {
+  const id = facility.photos?.[index];
+  if (id) {
+    const sources = photoSources(id, width);
     const image = document.createElement("img");
     image.className = "actual-photo";
     image.alt = `${title(facility)} facility photo ${index + 1}`;
     image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
     image.addEventListener("load", () => placeholder.hidden = true);
-    image.addEventListener("error", () => image.remove());
-    image.src = src;
+    image.addEventListener("error", () => { if (sources.length) image.src = sources.shift(); else image.remove(); });
+    image.src = sources.shift();
     media.append(image);
   }
   return media;
@@ -357,10 +362,11 @@ async function openFacilityDetail(facility) {
   setText("detailStatus", isBookable(facility) ? "Open for requests" : "Unavailable");
   $("detailStatus").className = "pill " + (isBookable(facility) ? "success" : "pending");
   setText("detailHours", hours(facility)); setText("detailSideHours", hours(facility)); setText("detailSideName", title(facility));
-  const photoCount = Math.max(1, Math.min(5, FACILITY_PHOTOS[normalizeName(facility.facility)]?.length || 0));
+  const photoCount = Math.max(1, facility.photos?.length || 0);
   $("detailGallery").classList.toggle("single-photo", photoCount === 1);
+  $("detailGallery").dataset.count = photoCount;
   $("detailLetter").classList.toggle("hidden", !facility.letterRequired);
-  $("detailGallery").replaceChildren(...Array.from({ length: photoCount }, (_, i) => createMedia(facility, i)));
+  $("detailGallery").replaceChildren(...Array.from({ length: photoCount }, (_, i) => createMedia(facility, i, i ? 800 : 1600)));
   $("detailBookButton").disabled = !isBookable(facility); $("viewFullCalendar").disabled = !isBookable(facility);
   $("relatedGrid").replaceChildren(...facilities.filter(f => f !== facility).slice(0, 3).map(facilityCard));
   $("previewDays").replaceChildren(); $("previewAvailability").replaceChildren(element("p", "message loading", "Loading availability…"));
@@ -655,11 +661,15 @@ function setLetterError(text) {
   $("letterFile").setCustomValidity(text); $("letterFile").setAttribute("aria-invalid", String(Boolean(text)));
   setText("letterError", text); $("letterError").classList.toggle("hidden", !text);
 }
+function clearEnglishMessage(field) {
+  if (field.dataset.englishMessage) { delete field.dataset.englishMessage; field.setCustomValidity(""); }
+}
 function renderLetter() {
   const required = Boolean(selectedFacility && selectedFacility.letterRequired);
   $("letterFile").required = required;
   setText("letterNeed", required ? "Required for this facility" : "Optional");
   $("letterNeed").classList.toggle("required", required);
+  setText("letterName", $("letterFile").files.length ? $("letterFile").files[0].name : "No file chosen");
   $("letterRemove").classList.toggle("hidden", !$("letterFile").files.length);
   if (!$("letterFile").files.length) setLetterError("");
 }
@@ -750,6 +760,16 @@ $("refreshMyBookings").addEventListener("click", () => loadMyBookings(true));
 bookingForm.addEventListener("submit", submitBooking);
 // The form's own check would stop an invalid form before submitBooking runs, so keep this up to date while typing.
 document.querySelectorAll('input[name="bookerType"]').forEach(input => input.addEventListener("change", () => { bookerTypeChosen = true; setBookerType(input.value); }));
+// The browser writes its own "fill in this field" messages in the visitor's language; keep them in English.
+bookingForm.addEventListener("invalid", event => {
+  const field = event.target;
+  if (!field.validity.valueMissing || field.validity.customError) return;
+  field.setCustomValidity(field.type === "checkbox" ? "Please tick this box to continue." : field.type === "file" ? "Please attach the application letter (PDF)." : "Please fill in this field.");
+  field.dataset.englishMessage = "1";
+}, true);
+// Before the browser checks the form again: the page may have filled fields in since.
+$("submitButton").addEventListener("click", () => [...bookingForm.elements].forEach(clearEnglishMessage));
+["input", "change"].forEach(type => bookingForm.addEventListener(type, event => clearEnglishMessage(event.target), true));
 $("letterFile").addEventListener("change", checkLetter);
 $("letterRemove").addEventListener("click", () => { $("letterFile").value = ""; renderLetter(); $("letterFile").focus(); });
 $("matricNumber").addEventListener("change", validateMatric);
@@ -873,7 +893,7 @@ function renderGoogleButton() {
   const box = $("googleButton");
   if (box.dataset.rendered) return; // Google draws it once; drawing again adds a second button
   box.dataset.rendered = "1";
-  google.accounts.id.renderButton(box, { theme: "filled_blue", size: "large", shape: "pill", text: "continue_with", width: Math.min(320, box.clientWidth || 320) });
+  google.accounts.id.renderButton(box, { theme: "filled_blue", size: "large", shape: "pill", text: "continue_with", locale: "en", width: Math.min(320, box.clientWidth || 320) });
 }
 function onGoogleCredential(response) {
   if (!response || !response.credential || !setAuth(response.credential)) { showMessage("loginMessage", "Google sign-in did not complete. Please try again."); return; }

@@ -263,6 +263,8 @@ h3 { font-size: 16px; line-height: 1.45; font-weight: 700; }
 .detail-gallery { display: grid; grid-template-columns: 1.55fr 1fr 1fr; grid-template-rows: 180px 180px; gap: 12px; margin-bottom: 24px; border-radius: var(--radius); overflow: hidden; }
 .detail-gallery .facility-media { height: 100%; aspect-ratio: auto; }
 .detail-gallery .facility-media:first-child { grid-column: 1; grid-row: span 2; }
+.detail-gallery[data-count="2"] .facility-media:nth-child(2) { grid-column: 2/-1; grid-row: span 2; }
+.detail-gallery[data-count="3"] .facility-media:not(:first-child), .detail-gallery[data-count="4"] .facility-media:nth-child(2) { grid-column: 2/-1; }
 .detail-gallery.single-photo { grid-template-columns: 1fr; grid-template-rows: clamp(150px,22vw,260px); }
 .detail-gallery.single-photo .facility-media:first-child { grid-column: 1; grid-row: 1; }
 .facts-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
@@ -413,6 +415,10 @@ h3 { font-size: 16px; line-height: 1.45; font-weight: 700; }
   .receipt-details > div { grid-template-columns: 1fr; gap: 4px; }
   .detail-gallery { grid-template-columns: repeat(4,minmax(0,1fr)); grid-template-rows: 180px 62px; gap: 6px; }
   .detail-gallery .facility-media:first-child { grid-column: 1/-1; grid-row: 1; }
+  .detail-gallery[data-count="2"], .detail-gallery[data-count="3"] { grid-template-rows: 180px 110px; }
+  .detail-gallery[data-count="2"] .facility-media:nth-child(2) { grid-column: 1/-1; grid-row: 2; }
+  .detail-gallery[data-count="3"] .facility-media:not(:first-child) { grid-column: span 2; }
+  .detail-gallery[data-count="4"] .facility-media:nth-child(2) { grid-column: span 2; }
   .detail-gallery .facility-media:not(:first-child) .photo-placeholder span { display: none; }
   .detail-gallery .facility-media:not(:first-child) .photo-placeholder img { width: 22px; height: 22px; }
   .facts-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
@@ -723,9 +729,12 @@ h3 { font-size: 16px; line-height: 1.45; font-weight: 700; }
 .booker-type.hidden, .booker-type small.hidden, .booker-type-options label.hidden { display: none; }
 
 /* Booking form: application letter */
-.form-group input[type="file"] { padding: 8px 10px; cursor: pointer; }
-.form-group input[type="file"]::file-selector-button { margin-right: 12px; padding: 7px 14px; border: 1px solid #b8cceb; border-radius: 999px; font: inherit; font-weight: 600; color: var(--brand-dark); background: var(--blue-soft); cursor: pointer; }
 .letter-need { margin-left: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; color: var(--muted); background: var(--surface-muted); }
 .letter-need.required { color: var(--warning); background: var(--warning-bg); }
 .letter-remove { align-self: flex-start; }
 .letter-remove.hidden { display: none; }
+.file-field { position: relative; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 10px; border: 1px solid #b8cceb; border-radius: 16px; background: #fff; }
+.form-group .file-field input[type="file"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.file-field:focus-within { outline: 3px solid var(--brand-dark); outline-offset: 2px; }
+.file-button { flex: none; padding: 7px 14px; border: 1px solid #b8cceb; border-radius: 999px; font-weight: 600; color: var(--brand-dark); background: var(--blue-soft); }
+#letterName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
