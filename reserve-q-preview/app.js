@@ -48,6 +48,8 @@ let selectedSlotsByDate = {};
 let heldSlots = {}; // The selection while new dates are being loaded or corrected.
 let maxBlocksPerBooking = 0; // Booking rules limit; 0 = not known, the server still checks.
 let maintenanceMode = false;
+let closures = []; // Closed dates set by managers: { facility ("ALL" = every one), from, to, reason }
+let myActive = { count: 0, limit: 0 }; // Active bookings of the person logged in; limit 0 = no limit
 let currentFilter = "all";
 let faqFilter = "all";
 let availabilityRequest = 0;
@@ -174,6 +176,34 @@ function parseFacilities(data) {
     return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE", guests: /^(yes|true)$/i.test(String(getCellValue(cells[4])).trim()), letterRequired: /^(yes|true)$/i.test(String(getCellValue(cells[5])).trim()), photos: (String(getCellValue(cells[6]) || "").match(/[\w-]{20,}/g) || []).slice(0, MAX_FACILITY_PHOTOS) };
   }).filter(Boolean);
 }
+function parseClosures(data) {
+  // A missing tab makes Google answer with another tab; its rows have no dates here, so they drop out.
+  return data.table.rows.map(row => {
+    const cells = row.c || [], from = parseSheetDate(cells[1]);
+    return { facility: String(getCellValue(cells[0])).trim(), from, to: parseSheetDate(cells[2]) || from, reason: String(getCellValue(cells[3]) || "").trim() };
+  }).filter(c => c.facility && c.from && c.to >= c.from);
+}
+async function loadClosures() {
+  if (DEMO_MODE) return;
+  // The server checks closed dates too, so bookings stay correct if this fails.
+  try { closures = parseClosures(await fetchGviz("Closures")); } catch (error) { console.error("Closed dates could not be loaded", error); }
+}
+function closuresOf(facility) {
+  return closures.filter(c => c.to >= todayKL() && (c.facility.toUpperCase() === "ALL" || normalizeName(c.facility) === normalizeName(facility.facility))).sort((a, b) => a.from.localeCompare(b.from));
+}
+function closureOn(facility, date) { return facility ? closuresOf(facility).find(c => date >= c.from && date <= c.to) || null : null; }
+function renderClosures(id, facility) {
+  const list = closuresOf(facility).filter(c => !lastBookableDay() || c.from <= lastBookableDay());
+  if (!list.length) { hideMessage(id); return; }
+  showMessage(id, "Closed: " + list.map(c => dateLabel(c.from) + (c.to !== c.from ? " – " + dateLabel(c.to) : "") + (c.reason ? " (" + c.reason + ")" : "")).join(", ") + ".", "warning");
+}
+// Texts that depend on the "one block per day" rule: the page is written for the rule being on.
+function applyRuleTexts() {
+  document.querySelectorAll("[data-any-times]").forEach(node => {
+    if (!node.dataset.oneBlock) node.dataset.oneBlock = node.textContent;
+    node.textContent = oneBlockPerDay ? node.dataset.oneBlock : node.dataset.anyTimes;
+  });
+}
 function isBookable(facility) { return Boolean(facility && facility.status === "ACTIVE" && !maintenanceMode && timeToMinutes(facility.openingTime) !== null && timeToMinutes(facility.closingTime) > timeToMinutes(facility.openingTime)); }
 async function checkMaintenanceMode() {
   if (DEMO_MODE) return;
@@ -191,6 +221,7 @@ async function checkMaintenanceMode() {
     const days = parseInt(settings.get("max_days_ahead"), 10);
     maxDaysAhead = days > 0 ? days : 0;
     oneBlockPerDay = !["false", "0", "no"].includes((settings.get("one_block_per_day") || "").toLowerCase());
+    applyRuleTexts();
     const blocks = parseInt(settings.get("max_slots_per_booking"), 10);
     maxBlocksPerBooking = blocks > 0 ? blocks : 0;
     // Who can book (Settings → Booking rules): staff unless turned off, guests only when turned on.
@@ -206,12 +237,13 @@ async function checkMaintenanceMode() {
 async function initializeApp() {
   $("searchDate").min = todayKL();
   if (DEMO_MODE) $("demoBanner").classList.remove("hidden");
-  await checkMaintenanceMode();
+  await Promise.all([checkMaintenanceMode(), loadClosures()]);
   try {
     facilities = DEMO_MODE ? Object.keys(CATALOG).map(facility => ({ facility, openingTime: "08:00", closingTime: "23:00", status: "ACTIVE" })) : parseFacilities(await fetchGviz("Facilities"));
     const order = Object.keys(CATALOG);
     facilities.sort((a, b) => (order.indexOf(normalizeName(a.facility)) + 1 || 999) - (order.indexOf(normalizeName(b.facility)) + 1 || 999));
     renderFacilities();
+    fillReportFacilities();
   } catch (error) {
     showMessage("errorMessage", "Failed to load facilities. Please try refreshing the page. " + error.message);
   } finally {
@@ -296,7 +328,8 @@ function navigate(target) {
   showPage("faq", "faq");
   if (target === "approval" || target === "contact") { faqFilter = "all"; $("faqSearch").value = ""; renderFaq(); }
   if (target === "approval") { $("approval").open = true; $("approval").scrollIntoView({ block: "start" }); }
-  if (target === "contact") $("contact").scrollIntoView({ block: "center" });
+  if (target === "contact") $("contact").scrollIntoView({ block: "center", behavior: "instant" });
+  if (target === "report") $("report").scrollIntoView({ block: "start", behavior: "instant" });
 }
 function isPast(date, start) { return date < todayKL() || (date === todayKL() && start < currentMinuteKL()); }
 function slotState(bookings, start, end) {
@@ -320,9 +353,12 @@ async function fetchBookings(facility, start, end) {
   if (DEMO_MODE) return Object.fromEntries(rangeDates(start, end).map(day => [day, [
     { start: "09:00", end: "10:00", status: "APPROVED" }, { start: "11:00", end: "12:00", status: "PENDING" }, { start: "16:30", end: "17:30", status: "APPROVED" }, { start: "18:00", end: "19:00", status: "PENDING" }
   ]]));
-  return parseBookingsForRange(await fetchGviz("Bookings"), facility.facility, start, end);
+  const [data] = await Promise.all([fetchGviz("Bookings"), loadClosures()]);
+  return parseBookingsForRange(data, facility.facility, start, end);
 }
 function makeSlots(facility, date, bookings, interactive) {
+  const closed = closureOn(facility, date);
+  if (closed) return element("p", "message warning closed-day", `${title(facility)} is closed on ${dateLabel(date)}${closed.reason ? ": " + closed.reason : ""}. Please choose another day.`);
   const grid = element("div", "availability-grid");
   const open = timeToMinutes(facility.openingTime), close = timeToMinutes(facility.closingTime);
   if (open === null || close === null || close <= open) { grid.append(element("p", "muted", "Operating hours are unavailable.")); return grid; }
@@ -351,6 +387,7 @@ function renderDayTabs(dates, activeDate, onSelect, showCounts = false) {
     const button = element("button", "", dateLabel(date));
     button.type = "button"; button.setAttribute("aria-pressed", String(date === activeDate));
     if (showCounts && selectedSlotsByDate[date]?.length) button.append(element("small", "", `(${selectedSlotsByDate[date].length})`));
+    if (closureOn(showCounts ? selectedFacility : detailedFacility, date)) button.append(element("small", "", "Closed"));
     button.addEventListener("click", () => onSelect(date)); tabs.append(button);
   }
   return tabs;
@@ -365,6 +402,7 @@ async function openFacilityDetail(facility) {
   const photoCount = Math.max(1, facility.photos?.length || 0);
   $("detailGallery").classList.toggle("single-photo", photoCount === 1);
   $("detailGallery").dataset.count = photoCount;
+  renderClosures("detailClosures", facility);
   $("detailLetter").classList.toggle("hidden", !facility.letterRequired);
   $("detailGallery").replaceChildren(...Array.from({ length: photoCount }, (_, i) => createMedia(facility, i, i ? 800 : 1600)));
   $("detailBookButton").disabled = !isBookable(facility); $("viewFullCalendar").disabled = !isBookable(facility);
@@ -380,6 +418,7 @@ async function openFacilityDetail(facility) {
       $("previewDays").replaceChildren(...Array.from(tabs.children));
       $("previewAvailability").replaceChildren(makeSlots(facility, date, bookings[date], false));
     }
+    renderClosures("detailClosures", facility);
     renderPreview(dates[0]);
   } catch (error) {
     if (request === detailRequest) $("previewAvailability").replaceChildren(element("p", "message error", "Failed to load availability. Please try again."));
@@ -394,6 +433,7 @@ function openFacility(facility) {
   setDateError(""); hideMessage("selectionNotice");
   startDate.min = endDate.min = todayKL(); startDate.value = endDate.value = "";
   setText("selectedFacilityName", title(facility)); setText("selectedFacilityHours", hours(facility));
+  renderClosures("bookingClosures", facility);
   $("availabilityContainer").replaceChildren(element("p", "empty muted", "Choose a date to load available time slots."));
   bookingForm.reset(); resetBookerType(); renderLetter(); hideMessage("submissionMessage"); validateEmail(); validateMatric();
   updateBookingSummary(); showPage("booking", "facilities");
@@ -446,6 +486,7 @@ async function updateDates(startChanged) {
   try {
     const bookings = await fetchBookings(selectedFacility, selectedStartDate, selectedEndDate);
     if (request !== availabilityRequest) return;
+    renderClosures("bookingClosures", selectedFacility);
     currentBookingsByDate = bookings; restoreSelection();
     selectedDay = Object.keys(selectedSlotsByDate).sort()[0] || selectedStartDate;
     renderAvailabilityMatrix(); updateBookingSummary();
@@ -459,7 +500,8 @@ function renderAvailabilityMatrix() {
   const container = $("availabilityContainer");
   const tabs = renderDayTabs(dates, selectedDay, day => { selectedDay = day; renderAvailabilityMatrix(); }, true);
   const dayBox = element("div", "day-availability-box");
-  dayBox.append(makeDayTools(selectedDay), makeSlots(selectedFacility, selectedDay, currentBookingsByDate[selectedDay], true));
+  if (!closureOn(selectedFacility, selectedDay)) dayBox.append(makeDayTools(selectedDay));
+  dayBox.append(makeSlots(selectedFacility, selectedDay, currentBookingsByDate[selectedDay], true));
   container.replaceChildren(tabs, dayBox);
 }
 // ---------- "Whole day" button ----------
@@ -470,7 +512,7 @@ function freeSlotsOn(date) {
   const facility = selectedFacility, bookings = currentBookingsByDate[date] || [];
   const open = timeToMinutes(facility.openingTime), close = timeToMinutes(facility.closingTime);
   const free = [];
-  if (open === null || close === null) return free;
+  if (open === null || close === null || closureOn(facility, date)) return free;
   for (let start = open; start + SLOT_INTERVAL <= close; start += SLOT_INTERVAL) {
     if (slotState(bookings, start, start + SLOT_INTERVAL) !== "booked" && !isPast(date, start)) free.push(start);
   }
@@ -719,6 +761,7 @@ async function submitBooking(event) {
       throw new Error(message);
     }
     myBookingsLoaded = false;
+    loadProfile(); // the number of active bookings has changed
     lastBookingId = result.bookingId;
     setText("confBookingId", result.bookingId);
     setText("confFacility", facilityInfo(result.facility || payload.facility).title);
@@ -846,6 +889,7 @@ function signOut(forget = true) {
   if (forget && had && window.google && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect();
   if (forget) ["bookerName", "matricNumber", "phone", "organisation", "email"].forEach(id => { $(id).value = ""; });
   if (forget) resetBookerType();
+  myActive = { count: 0, limit: 0 }; renderLimit();
   renderAccount();
 }
 function renderAccount() {
@@ -902,6 +946,7 @@ function onGoogleCredential(response) {
   const onLoginPage = pages.login.classList.contains("active");
   const profileReady = loadProfile();
   if (next === "question") { navigate("contact"); showContact(); setTimeout(() => $("contact").scrollIntoView({ block: "center" }), 60); sendQuestion(); }
+  else if (next === "report") { navigate("report"); sendReport(); }
   else if (next === "details") {
     if (selectedBlocks().length && isBookable(selectedFacility)) { showDetailsForm(); profileReady.then(fillFromAccount); }
     else navigate("facilities");
@@ -926,7 +971,7 @@ async function callAccountApi(action, extra = {}) {
 }
 async function loadProfile() {
   if (!signedIn()) return null;
-  try { const data = await callAccountApi("getMyBookings"); myProfile = data.profile; renderMyBookings(data.bookings); return data; } catch (e) { return null; }
+  try { const data = await callAccountApi("getMyBookings"); myProfile = data.profile; renderMyBookings(data); return data; } catch (e) { return null; }
 }
 function fillFromAccount() {
   if (!auth) return;
@@ -948,19 +993,30 @@ async function loadMyBookings(force = false) {
   const signedOut = !signedIn();
   $("myBookingsSignedOut").classList.toggle("hidden", !signedOut);
   $("refreshMyBookings").classList.toggle("hidden", signedOut);
-  if (signedOut) { $("myBookingsList").replaceChildren(); hideMessage("myBookingsMessage"); renewLogin(); return; }
+  if (signedOut) { renderLimit(); $("myBookingsList").replaceChildren(); hideMessage("myBookingsMessage"); renewLogin(); return; }
   if (myBookingsLoaded && !force) return;
   showMessage("myBookingsMessage", "Loading your bookings…", "loading");
   try {
     const data = await callAccountApi("getMyBookings");
     myProfile = data.profile;
-    renderMyBookings(data.bookings);
+    renderMyBookings(data);
   } catch (error) {
     if (error.loginExpired) { showLogin("status", "Your login has expired. Log in again to see your bookings."); return; }
     showMessage("myBookingsMessage", error.message);
   }
 }
-function renderMyBookings(bookings) {
+function renderLimit() {
+  const { count, limit } = myActive, full = limit > 0 && count >= limit;
+  const show = signedIn() && limit > 0;
+  setText("myLimit", show ? `You have ${count} of ${limit} active ${limit === 1 ? "booking" : "bookings"}. A booking is active until it has finished, or is cancelled or rejected.` : "");
+  $("myLimit").classList.toggle("hidden", !show);
+  if (signedIn() && full) showMessage("limitNotice", `You already have ${count} active ${count === 1 ? "booking" : "bookings"} and the limit is ${limit}, so a new request will not be accepted. You can book again once one has finished or been cancelled.`, "warning");
+  else hideMessage("limitNotice");
+}
+function renderMyBookings(data) {
+  const bookings = data.bookings;
+  myActive = { count: data.activeCount || 0, limit: data.activeLimit || 0 };
+  renderLimit();
   myBookingsLoaded = true;
   hideMessage("myBookingsMessage");
   $("myBookingsSignedOut").classList.add("hidden");
@@ -984,6 +1040,22 @@ function bookingCard(b) {
   card.append(head, slots);
   if (b.purpose) card.append(element("p", "small muted", "Purpose: " + b.purpose));
   if (b.comment) card.append(element("p", "message info my-booking-comment", "Note from JTK: " + b.comment));
+  if (b.rating) card.append(element("p", "small muted", `Your rating: ${"★".repeat(b.rating)}${"☆".repeat(5 - b.rating)} (${b.rating} of 5)`));
+  if (b.canRate) card.append(ratingForm(b));
+  if (b.status === "APPROVED") {
+    const extras = element("div", "my-booking-actions");
+    const coming = b.slots.filter(slot => klTime(slot.date, slot.endTime) > Date.now());
+    if (coming.length) {
+      const box = calendarBox(b, coming), button = element("button", "button outline", "Add to calendar");
+      button.type = "button"; button.setAttribute("aria-expanded", "false");
+      button.addEventListener("click", () => button.setAttribute("aria-expanded", String(!box.classList.toggle("hidden"))));
+      extras.append(button);
+      card.append(extras, box);
+    } else card.append(extras);
+    const report = element("button", "text-button", "Report a problem"); report.type = "button";
+    report.addEventListener("click", () => openReport(b.facility, b.bookingId));
+    extras.append(report);
+  }
   if (b.canCancel) {
     const actions = element("div", "my-booking-actions");
     const cancel = element("button", "button outline danger-outline", "Cancel booking"); cancel.type = "button";
@@ -992,6 +1064,150 @@ function bookingCard(b) {
   }
   return card;
 }
+// ---------- Add to calendar ----------
+// Approved times only. Everything is made in the browser; nothing is sent to the booking server.
+const CALENDAR_PLACE = "Tun Syed Zahiruddin Residential College (KK9), University of Malaya";
+function klTime(date, time) { return Date.parse(`${date}T${time}:00+08:00`); }
+function utcStamp(ms) { return new Date(ms).toISOString().replace(/[-:]|\.\d{3}/g, ""); }
+function calendarTitle(b) { return facilityInfo(b.facility).title + " (KK9 booking)"; }
+function googleCalendarUrl(b, slot) {
+  return "https://calendar.google.com/calendar/render?" + new URLSearchParams({
+    action: "TEMPLATE", text: calendarTitle(b), dates: utcStamp(klTime(slot.date, slot.startTime)) + "/" + utcStamp(klTime(slot.date, slot.endTime)),
+    location: CALENDAR_PLACE, details: "Booking ID " + b.bookingId
+  });
+}
+function calendarFile(b, slots) {
+  const safe = text => String(text).replace(/([\\;,])/g, "\\$1").replace(/\r?\n/g, "\\n");
+  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//KK9//Reserve-Q//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH"];
+  slots.forEach(slot => lines.push("BEGIN:VEVENT",
+    `UID:${b.bookingId}-${utcStamp(klTime(slot.date, slot.startTime))}@kk9booking.pages.dev`, "DTSTAMP:" + utcStamp(Date.now()),
+    "DTSTART:" + utcStamp(klTime(slot.date, slot.startTime)), "DTEND:" + utcStamp(klTime(slot.date, slot.endTime)),
+    "SUMMARY:" + safe(calendarTitle(b)), "LOCATION:" + safe(CALENDAR_PLACE), "DESCRIPTION:" + safe("Booking ID " + b.bookingId),
+    "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT1H", "DESCRIPTION:" + safe(calendarTitle(b)), "END:VALARM", "END:VEVENT"));
+  lines.push("END:VCALENDAR");
+  // Calendar files allow at most 75 characters per line; longer ones continue after a space.
+  return lines.map(line => line.replace(/(.{70})(?=.)/g, "$1\r\n ")).join("\r\n") + "\r\n";
+}
+function calendarBox(b, slots) {
+  const box = element("div", "calendar-box hidden");
+  slots.forEach(slot => {
+    const link = element("a", "button outline", "Google Calendar" + (slots.length > 1 ? ` · ${dateLabel(slot.date)}, ${slot.startTime}` : ""));
+    link.href = googleCalendarUrl(b, slot); link.target = "_blank"; link.rel = "noopener noreferrer";
+    box.append(link);
+  });
+  const file = element("button", "button outline", "iPhone, Outlook or other"); file.type = "button";
+  file.addEventListener("click", () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([calendarFile(b, slots)], { type: "text/calendar;charset=utf-8" }));
+    link.download = b.bookingId + ".ics";
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  });
+  box.append(file, element("p", "small muted", "\"iPhone, Outlook or other\" saves a calendar file" + (slots.length > 1 ? " with all your times" : "") + "; open it to add the booking. If the booking changes later, update your calendar yourself."));
+  return box;
+}
+// ---------- Rating after use ----------
+function ratingForm(b) {
+  const form = element("form", "rating-form"), stars = element("fieldset", "rating-stars");
+  stars.append(element("legend", "", "How was the facility?"));
+  let rating = 0;
+  const labels = [1, 2, 3, 4, 5].map(value => {
+    const label = element("label", ""), input = document.createElement("input");
+    input.type = "radio"; input.name = "rating-" + b.bookingId; input.value = value; input.setAttribute("aria-label", value + (value === 1 ? " star" : " stars"));
+    input.addEventListener("change", () => { rating = value; labels.forEach((l, i) => l.classList.toggle("on", i < value)); });
+    const star = element("span", "", "★"); star.setAttribute("aria-hidden", "true");
+    label.append(input, star);
+    return label;
+  });
+  stars.append(...labels);
+  const comment = element("textarea", ""); comment.maxLength = 500; comment.rows = 2; comment.placeholder = "Anything JTK should know? (optional)"; comment.setAttribute("aria-label", "Comment (optional)");
+  const group = element("div", "form-group"); group.append(comment);
+  const send = element("button", "button primary", "Send rating"); send.type = "submit";
+  const message = element("p", "message error hidden"); message.setAttribute("role", "alert");
+  form.append(stars, group, message, send);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    message.classList.add("hidden");
+    if (!rating) { message.textContent = "Please choose 1 to 5 stars."; message.classList.remove("hidden"); return; }
+    send.disabled = true; send.textContent = "Sending…";
+    try {
+      renderMyBookings(await callAccountApi("sendFeedback", { bookingId: b.bookingId, rating, comment: comment.value.trim() }));
+      showMessage("myBookingsMessage", "Thank you! Your rating was sent to JTK.", "success");
+      $("myBookingsMessage").scrollIntoView({ block: "center" });
+    } catch (error) {
+      if (error.loginExpired) { showLogin("status", "Your login has expired. Log in again, then send your rating."); return; }
+      message.textContent = error.message; message.classList.remove("hidden");
+      send.disabled = false; send.textContent = "Send rating";
+    }
+  });
+  return form;
+}
+// ---------- Report a problem ----------
+let sendingReport = false, reportBookingId = "";
+function fillReportFacilities() {
+  const select = $("reportFacility"), chosen = select.value;
+  const option = (value, text) => { const node = element("option", "", text); node.value = value; return node; };
+  select.replaceChildren(option("", "Choose a facility"), ...facilities.map(f => option(f.facility, title(f))), option("Other area", "Other area in KK9"));
+  select.value = chosen;
+}
+function openReport(facilityName, bookingId = "") {
+  navigate("report"); history.replaceState(null, "", "#report");
+  const match = facilities.find(f => normalizeName(f.facility) === normalizeName(facilityName || ""));
+  $("reportFacility").value = match ? match.facility : "";
+  reportBookingId = match ? bookingId : "";
+  hideMessage("reportMessage");
+}
+function renderReportPhoto() {
+  const file = $("reportPhoto").files[0];
+  setText("reportPhotoName", file ? file.name : "No picture chosen");
+  $("reportPhotoRemove").classList.toggle("hidden", !file);
+}
+// Makes the picture small enough to send (max 1600 px, JPEG). This also drops hidden details such as where it was taken.
+async function shrinkPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    await new Promise((ok, fail) => { image.onload = ok; image.onerror = () => fail(new Error("This picture could not be opened. Please use a JPG or PNG.")); image.src = url; });
+    const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale)); canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const pen = canvas.getContext("2d");
+    pen.fillStyle = "#fff"; pen.fillRect(0, 0, canvas.width, canvas.height); pen.drawImage(image, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.8, 0.6, 0.4]) {
+      const data = canvas.toDataURL("image/jpeg", quality);
+      if (data.length < 900000) return data.split(",")[1];
+    }
+    throw new Error("This picture is too detailed to send. Please use a smaller one.");
+  } finally { URL.revokeObjectURL(url); }
+}
+async function sendReport() {
+  if (sendingReport) return;
+  const facility = $("reportFacility").value, type = $("reportType").value, description = $("reportText").value.trim();
+  if (!facility || !type || description.length < 5) {
+    showMessage("reportMessage", !facility ? "Please choose the facility." : !type ? "Please choose what kind of problem it is." : "Please describe the problem (at least a few words).");
+    $(!facility ? "reportFacility" : !type ? "reportType" : "reportText").focus();
+    return;
+  }
+  if (!signedIn()) { showLogin("report", "Log in with Google to send your report. What you filled in is kept."); return; }
+  sendingReport = true;
+  const button = $("reportSend"), file = $("reportPhoto").files[0];
+  button.disabled = true; button.textContent = "Sending…"; hideMessage("reportMessage");
+  try {
+    const details = { facility, type, description, bookingId: reportBookingId };
+    if (file) details.photo = { data: await shrinkPhoto(file) };
+    const result = await callAccountApi("reportProblem", details);
+    $("reportForm").reset(); reportBookingId = ""; renderReportPhoto();
+    showMessage("reportMessage", "Thank you! Your report " + result.id + " was sent to JTK.", "success");
+  } catch (error) {
+    if (error.loginExpired) showLogin("report", "Your login expired. Log in again to send your report. What you filled in is kept.");
+    else showMessage("reportMessage", error.message || "Could not send your report. Please try again.");
+  } finally { sendingReport = false; button.disabled = false; button.textContent = "Send report"; }
+}
+$("reportForm").addEventListener("submit", event => { event.preventDefault(); sendReport(); });
+$("reportFacility").addEventListener("change", () => { reportBookingId = ""; });
+$("reportPhoto").addEventListener("change", renderReportPhoto);
+$("reportPhotoRemove").addEventListener("click", () => { $("reportPhoto").value = ""; renderReportPhoto(); $("reportPhoto").focus(); });
+$("detailReport").addEventListener("click", () => openReport(detailedFacility.facility));
 function confirmCancel(b, actions) {
   const yes = element("button", "button danger", "Yes, cancel it"); yes.type = "button";
   const no = element("button", "button outline", "Keep it"); no.type = "button";
@@ -1002,7 +1218,7 @@ function confirmCancel(b, actions) {
     yes.disabled = no.disabled = true; yes.textContent = "Cancelling…";
     try {
       const data = await callAccountApi("cancelMyBooking", { bookingId: b.bookingId });
-      renderMyBookings(data.bookings);
+      renderMyBookings(data);
       showMessage("myBookingsMessage", b.bookingId + " was cancelled. A confirmation email is on its way.", "success");
     } catch (error) {
       if (error.loginExpired) { showLogin("status", "Your login has expired. Log in again, then cancel the booking."); return; }
@@ -1014,4 +1230,4 @@ loadAuth();
 renderAccount();
 window.addEventListener("load", () => { setupGoogle(); if (auth && !signedIn()) renewLogin(); });
 
-initializeApp().then(() => { const hash = location.hash.slice(1); if (["home", "facilities", "status", "faq", "contact", "approval", "how", "about", "login"].includes(hash)) navigate(hash); });
+initializeApp().then(() => { const hash = location.hash.slice(1); if (["home", "facilities", "status", "faq", "contact", "report", "approval", "how", "about", "login"].includes(hash)) navigate(hash); });
