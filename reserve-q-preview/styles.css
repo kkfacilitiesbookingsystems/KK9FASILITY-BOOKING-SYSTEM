@@ -728,6 +728,14 @@ h3 { font-size: 16px; line-height: 1.45; font-weight: 700; }
 .booker-type small { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
 .booker-type.hidden, .booker-type small.hidden, .booker-type-options label.hidden { display: none; }
 
+/* Booking form: KK9 student and room number */
+.kk9-group { grid-column: 1 / -1; padding: 14px 16px; border: 1px solid #b8cceb; border-radius: 16px; background: var(--blue-soft); }
+.kk9-group.hidden, .kk9-group .hidden { display: none; }
+.kk9-tick { display: flex; align-items: center; gap: 12px; min-height: 32px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.kk9-tick input { flex-shrink: 0; width: 20px; height: 20px; margin: 0; accent-color: var(--brand); }
+.kk9-group > small { display: block; margin-left: 32px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--muted); }
+.kk9-group .form-group { margin-top: 12px; max-width: 320px; }
+
 /* Booking form: application letter */
 .letter-need { margin-left: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; color: var(--muted); background: var(--surface-muted); }
 .letter-need.required { color: var(--warning); background: var(--warning-bg); }

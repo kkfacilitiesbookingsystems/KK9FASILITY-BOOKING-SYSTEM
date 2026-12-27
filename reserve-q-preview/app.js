@@ -173,7 +173,7 @@ function parseFacilities(data) {
     const cells = row.c || [], facility = String(getCellValue(cells[0])).trim();
     if (!facility || facility.toLowerCase() === "facility") return null;
     const status = String(getCellValue(cells[3]) || "ACTIVE").trim().toUpperCase();
-    return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE", guests: /^(yes|true)$/i.test(String(getCellValue(cells[4])).trim()), letterRequired: /^(yes|true)$/i.test(String(getCellValue(cells[5])).trim()), photos: (String(getCellValue(cells[6]) || "").match(/[\w-]{20,}/g) || []).slice(0, MAX_FACILITY_PHOTOS) };
+    return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE", guests: /^(yes|true)$/i.test(String(getCellValue(cells[4])).trim()), letterRequired: /^(yes|true)$/i.test(String(getCellValue(cells[5])).trim()), photos: (String(getCellValue(cells[6]) || "").match(/[\w-]{20,}/g) || []).slice(0, MAX_FACILITY_PHOTOS), kk9: (String(getCellValue(cells[7]) || "").trim().toUpperCase().match(/^(ASK|ONLY)$/) || [""])[0] };
   }).filter(Boolean);
 }
 function parseClosures(data) {
@@ -404,6 +404,7 @@ async function openFacilityDetail(facility) {
   $("detailGallery").dataset.count = photoCount;
   renderClosures("detailClosures", facility);
   $("detailLetter").classList.toggle("hidden", !facility.letterRequired);
+  $("detailKk9").classList.toggle("hidden", facility.kk9 !== "ONLY");
   $("detailGallery").replaceChildren(...Array.from({ length: photoCount }, (_, i) => createMedia(facility, i, i ? 800 : 1600)));
   $("detailBookButton").disabled = !isBookable(facility); $("viewFullCalendar").disabled = !isBookable(facility);
   $("relatedGrid").replaceChildren(...facilities.filter(f => f !== facility).slice(0, 3).map(facilityCard));
@@ -657,6 +658,7 @@ const BOOKER_TYPES = {
 let staffBooking = true, guestBooking = false;
 let bookerType = "STUDENT", bookerTypeChosen = false, typeAnswers = {};
 function bookerTypeAllowed(type) {
+  if (type !== "STUDENT" && selectedFacility && selectedFacility.kk9 === "ONLY") return false;
   return type === "STUDENT" || (type === "STAFF" && staffBooking) || (type === "GUEST" && guestBooking && Boolean(selectedFacility && selectedFacility.guests));
 }
 // Each type keeps its own ID and organisation, so a matric number is never left behind as a staff ID.
@@ -670,6 +672,25 @@ function setBookerType(type) {
   }
   renderBookerType();
 }
+// "KK9 student" tick and room number: only for students, at facilities that ask for it.
+// Keep the pattern in step with readKk9Room_ in the Apps Script.
+const KK9_ROOM_PATTERN = /^(?=.*\d)[A-Z0-9][A-Z0-9 .\/-]{0,14}$/i;
+function kk9Asked() { return bookerType === "STUDENT" && Boolean(selectedFacility && selectedFacility.kk9); }
+function renderKk9() {
+  const asked = kk9Asked(), only = asked && selectedFacility.kk9 === "ONLY", ticked = asked && $("kk9Student").checked;
+  $("kk9Group").classList.toggle("hidden", !asked);
+  $("kk9Student").required = only;
+  setText("kk9Note", only ? "Tick this and enter your room number to book." : "Tick this if you live in KK9. Leave it empty if you don't.");
+  $("kk9RoomGroup").classList.toggle("hidden", !ticked);
+  $("kk9Room").required = ticked;
+  validateKk9Room();
+}
+function validateKk9Room() {
+  const input = $("kk9Room"), value = input.value.trim(), valid = !value || !kk9Asked() || !$("kk9Student").checked || KK9_ROOM_PATTERN.test(value);
+  input.setCustomValidity(valid ? "" : $("kk9RoomError").textContent);
+  input.setAttribute("aria-invalid", String(!valid));
+  $("kk9RoomError").classList.toggle("hidden", valid);
+}
 function resetBookerType() { bookerType = "STUDENT"; bookerTypeChosen = false; typeAnswers = {}; renderBookerType(); }
 function renderBookerType() {
   const info = BOOKER_TYPES[bookerType];
@@ -679,12 +700,15 @@ function renderBookerType() {
     input.closest("label").classList.toggle("hidden", (input.value === "STAFF" && !staffBooking) || (input.value === "GUEST" && !guestBooking));
   });
   $("bookerTypeGroup").classList.toggle("hidden", !staffBooking && !guestBooking);
-  $("bookerTypeNote").classList.toggle("hidden", !guestBooking || bookerTypeAllowed("GUEST"));
+  const kk9Only = Boolean(selectedFacility && selectedFacility.kk9 === "ONLY");
+  setText("bookerTypeNote", kk9Only ? "This facility is for KK9 students only." : "This facility is not open to outside guests.");
+  $("bookerTypeNote").classList.toggle("hidden", !kk9Only && (!guestBooking || bookerTypeAllowed("GUEST")));
   setText("bookerNameNote", info.nameNote); setText("organisationLabel", info.orgLabel); $("organisation").placeholder = info.orgHint;
   $("matricGroup").classList.toggle("hidden", !info.pattern);
   $("matricNumber").required = Boolean(info.pattern);
   if (info.pattern) { setText("matricLabel", info.idLabel); $("matricNumber").placeholder = info.idHint; setText("matricError", info.idError); }
   validateMatric();
+  renderKk9();
 }
 // Digits as on the matric card (e.g. 24001958), or the older style with letters or a slash (e.g. U2102345/1).
 // Keep in step with validateBookerDetails_ in the Apps Script.
@@ -742,11 +766,13 @@ async function submitBooking(event) {
   if (!signedIn()) { showLogin("details", "Your login has expired. Log in again to submit. Your details are kept."); return; }
   if (submitting) return;
   validateMatric();
+  validateKk9Room();
   await checkLetter();
   if (submitting || !validateEmail() || !bookingForm.reportValidity()) return;
   const dateSlots = selectedBlocks();
   if (!dateSlots.length || !isBookable(selectedFacility)) { showMessage("submissionMessage", "Your selection is no longer available. Choose your date and time again."); return; }
   const payload = { action: "submitBooking", dateSlots, facility: selectedFacility.facility, purpose: $("purpose").value.trim(), bookerType, bookerName: $("bookerName").value.trim(), matricNumber: bookerType === "GUEST" ? "" : $("matricNumber").value.trim(), email: $("email").value.trim(), phone: $("phone").value.trim(), organisation: $("organisation").value.trim(), idToken: auth.credential };
+  if (kk9Asked() && $("kk9Student").checked) { payload.kk9Student = true; payload.kk9Room = $("kk9Room").value.trim(); }
   if (["purpose", "bookerName", "matricNumber", "email", "phone", "organisation"].some(key => !payload[key] && !(key === "matricNumber" && bookerType === "GUEST"))) { showMessage("submissionMessage", "Complete all required fields before submitting."); return; }
   submitting = true; $("submitButton").disabled = true; setText("submitButton", "Submitting booking…"); hideMessage("submissionMessage");
   try {
@@ -767,6 +793,7 @@ async function submitBooking(event) {
     setText("confFacility", facilityInfo(result.facility || payload.facility).title);
     setText("confName", result.bookerName || payload.bookerName); setText("confEmail", result.email || payload.email);
     setText("confOrg", result.organisation || payload.organisation); setText("confPurpose", payload.purpose); setText("confLetter", letter ? letter.name : "None");
+    setText("confRoom", payload.kk9Room || ""); $("confRoomRow").classList.toggle("hidden", !payload.kk9Room);
     $("confSlotsList").replaceChildren(...(result.dateSlots || dateSlots).map(slot => element("li", "", `${dateLabel(slot.date, true)} · ${slot.startTime} - ${slot.endTime}`)));
     if (DEMO_MODE) setText("confirmationMessage", "Demo request complete. No real booking or email was sent.");
     showPage("success", "status");
@@ -816,6 +843,9 @@ $("submitButton").addEventListener("click", () => [...bookingForm.elements].forE
 $("letterFile").addEventListener("change", checkLetter);
 $("letterRemove").addEventListener("click", () => { $("letterFile").value = ""; renderLetter(); $("letterFile").focus(); });
 $("matricNumber").addEventListener("change", validateMatric);
+$("kk9Student").addEventListener("change", () => { renderKk9(); if ($("kk9Student").checked) $("kk9Room").focus(); });
+$("kk9Room").addEventListener("change", validateKk9Room);
+$("kk9Room").addEventListener("input", () => { if ($("kk9Room").getAttribute("aria-invalid") === "true") validateKk9Room(); });
 $("matricNumber").addEventListener("input", () => { if ($("matricNumber").getAttribute("aria-invalid") === "true") validateMatric(); });
 $("newBooking").addEventListener("click", () => { setFilter("all"); $("searchName").value = ""; renderFacilities(); navigate("facilities"); });
 // Questions are sent by the booking server to the JTK contact email (set by managers in
@@ -887,7 +917,8 @@ function signOut(forget = true) {
   auth = null; myProfile = null; myBookingsLoaded = false;
   try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
   if (forget && had && window.google && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect();
-  if (forget) ["bookerName", "matricNumber", "phone", "organisation", "email"].forEach(id => { $(id).value = ""; });
+  if (forget) ["bookerName", "matricNumber", "phone", "organisation", "email", "kk9Room"].forEach(id => { $(id).value = ""; });
+  if (forget) $("kk9Student").checked = false;
   if (forget) resetBookerType();
   myActive = { count: 0, limit: 0 }; renderLimit();
   renderAccount();
@@ -982,6 +1013,7 @@ function fillFromAccount() {
   if (p.bookerName && $("bookerName").value.trim() === (auth.name || "").trim()) $("bookerName").value = "";
   fill("bookerName", p.bookerName || auth.name);
   fill("phone", p.phone);
+  fill("kk9Room", p.kk9Room); // shown only once they tick "I am a KK9 student" again
   // Start as the type they booked as last time, unless they already picked one here.
   const lastType = BOOKER_TYPES[p.bookerType] ? p.bookerType : "STUDENT";
   if (!bookerTypeChosen) setBookerType(lastType); else renderBookerType();
