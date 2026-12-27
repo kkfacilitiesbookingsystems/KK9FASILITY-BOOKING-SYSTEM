@@ -436,7 +436,7 @@ function openFacility(facility) {
   setText("selectedFacilityName", title(facility)); setText("selectedFacilityHours", hours(facility));
   renderClosures("bookingClosures", facility);
   $("availabilityContainer").replaceChildren(element("p", "empty muted", "Choose a date to load available time slots."));
-  bookingForm.reset(); resetBookerType(); renderLetter(); hideMessage("submissionMessage"); validateEmail(); validateMatric();
+  bookingForm.reset(); resetBookerType(); renderLetter(); hideMessage("submissionMessage"); validateEmail(); validateMatric(); validatePhone();
   updateBookingSummary(); showPage("booking", "facilities");
   const preferred = $("searchDate").value;
   if (preferred && preferred >= todayKL()) { startDate.value = endDate.value = preferred; updateDates(true); }
@@ -720,6 +720,40 @@ function validateMatric() {
   $("matricError").classList.toggle("hidden", valid);
   return valid;
 }
+// One tidy format: 012-345 6789, 011-1234 5678, 03-7967 3502, or +6591234567 for other countries.
+// Returns "" when it is not a phone number. Keep in step with formatPhone_ in the Apps Script.
+function formatPhone(value) {
+  let s = String(value || "").replace(/[\s\-().]/g, "").replace(/^00/, "+");
+  if (/^\+60/.test(s)) s = "0" + s.slice(3).replace(/^0/, "");
+  else if (/^60[1-9]\d{7,9}$/.test(s)) s = "0" + s.slice(2);
+  else if (/^1\d{8,9}$/.test(s)) s = "0" + s; // the 0 at the front was left out
+  if (/^\+[1-9]\d{7,14}$/.test(s)) return s;
+  let m = s.match(/^(01[02-9])(\d{3})(\d{4})$/) || s.match(/^(01[15])(\d{4})(\d{4})$/) // mobile
+    || s.match(/^(03)(\d{4})(\d{4})$/) || s.match(/^(0[4-79])(\d{3})(\d{4})$/) || s.match(/^(08[2-9])(\d{3})(\d{3})$/); // landline
+  return m ? m[1] + "-" + m[2] + " " + m[3] : "";
+}
+function validatePhone() {
+  const input = $("phone"), value = input.value.trim(), tidy = formatPhone(value), valid = !value || Boolean(tidy);
+  if (tidy) input.value = tidy;
+  input.setCustomValidity(valid ? "" : $("phoneError").textContent);
+  input.setAttribute("aria-invalid", String(!valid));
+  $("phoneError").classList.toggle("hidden", valid);
+  return valid;
+}
+// Adds the dash and space while a Malaysian number is typed. Leaves deleting and mid-number edits alone.
+function typePhone(event) {
+  const input = $("phone");
+  const clean = input.value.replace(/[^\d+\-() .]/g, "");
+  if (clean !== input.value) input.value = clean;
+  const deleting = /^delete/.test(event.inputType || ""), atEnd = input.selectionStart === input.value.length;
+  if (!deleting && atEnd && /^0[1-9]/.test(clean)) {
+    const digits = clean.replace(/\D/g, ""), area = /^0[18]/.test(digits) ? 3 : 2;
+    const middle = /^(011|015|03)/.test(digits) ? 4 : 3;
+    const parts = [digits.slice(area, area + middle), digits.slice(area + middle)];
+    if (digits.length > area) input.value = digits.slice(0, area) + "-" + parts[0] + (parts[1] ? " " + parts[1] : "");
+  }
+  if (input.getAttribute("aria-invalid") === "true") validatePhone();
+}
 // Application letter: a PDF smaller than 5 MB; needed only where the facility asks for one.
 // Keep the limit in step with MAX_LETTER_BYTES_ in the Apps Script.
 const MAX_LETTER_BYTES = 5 * 1024 * 1024;
@@ -766,6 +800,7 @@ async function submitBooking(event) {
   if (!signedIn()) { showLogin("details", "Your login has expired. Log in again to submit. Your details are kept."); return; }
   if (submitting) return;
   validateMatric();
+  validatePhone();
   validateKk9Room();
   await checkLetter();
   if (submitting || !validateEmail() || !bookingForm.reportValidity()) return;
@@ -843,6 +878,8 @@ $("submitButton").addEventListener("click", () => [...bookingForm.elements].forE
 $("letterFile").addEventListener("change", checkLetter);
 $("letterRemove").addEventListener("click", () => { $("letterFile").value = ""; renderLetter(); $("letterFile").focus(); });
 $("matricNumber").addEventListener("change", validateMatric);
+$("phone").addEventListener("change", validatePhone);
+$("phone").addEventListener("input", typePhone);
 $("kk9Student").addEventListener("change", () => { renderKk9(); if ($("kk9Student").checked) $("kk9Room").focus(); });
 $("kk9Room").addEventListener("change", validateKk9Room);
 $("kk9Room").addEventListener("input", () => { if ($("kk9Room").getAttribute("aria-invalid") === "true") validateKk9Room(); });
@@ -1018,7 +1055,7 @@ function fillFromAccount() {
   const lastType = BOOKER_TYPES[p.bookerType] ? p.bookerType : "STUDENT";
   if (!bookerTypeChosen) setBookerType(lastType); else renderBookerType();
   if (bookerType === lastType) { fill("matricNumber", p.matricNumber); fill("organisation", p.organisation); }
-  validateEmail(); validateMatric();
+  validateEmail(); validateMatric(); validatePhone();
 }
 const STATUS_STYLE = { PENDING: "pending", APPROVED: "success", REJECTED: "danger", CANCELLED: "muted" };
 async function loadMyBookings(force = false) {
