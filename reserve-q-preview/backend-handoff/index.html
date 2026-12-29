@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reserve-Q Backend Handoff</title>
+  <meta name="description" content="A Figma walkthrough and integration notes for the KK9 booking frontend.">
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #152b54; background: #eef4fd; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(1060px, calc(100% - 44px)); margin: 0 auto; padding: 52px 0 64px; }
+    h1 { margin: 0; font-size: clamp(2.15rem, 5vw, 3.4rem); letter-spacing: -.035em; line-height: 1.08; }
+    h2 { margin: 0 0 14px; font-size: 1.35rem; }
+    p { color: #465a79; line-height: 1.55; }
+    .intro { margin: 14px 0 25px; max-width: 73ch; }
+    .player { width: 100%; display: block; aspect-ratio: 16 / 9; background: #111f3c; border-radius: 16px; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0 28px; }
+    a { color: #234581; text-underline-offset: 3px; }
+    a:hover { color: #102853; }
+    a:focus-visible { outline: 3px solid #a56b00; outline-offset: 4px; }
+    .download { display: inline-block; padding: 10px 16px; border-radius: 9px; background: #f6c451; color: #14294d; font-weight: 700; text-decoration: none; }
+    .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+    section { background: #fff; border: 1px solid #cfdef3; border-radius: 14px; padding: 22px; }
+    ol, ul { margin: 0; padding-left: 20px; }
+    li { margin: 9px 0; line-height: 1.5; }
+    time { font-variant-numeric: tabular-nums; font-weight: 700; margin-right: 7px; }
+    code { overflow-wrap: anywhere; }
+    .note { font-size: .93rem; margin: 16px 0 0; }
+    @media (max-width: 680px) {
+      main { width: min(100% - 32px, 1060px); padding-top: 32px; }
+      .columns { grid-template-columns: 1fr; gap: 14px; }
+      section { padding: 18px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Reserve-Q backend handoff</h1>
+    <p class="intro">Follow the Figma booking flow and the current frontend contract for facility data, availability, submission, confirmation and follow-up.</p>
+    <video class="player" controls playsinline preload="metadata" poster="cover.jpg" aria-label="Reserve-Q Figma backend handoff video">
+      <source src="reserve-q-backend-handoff.mp4" type="video/mp4">
+      <a href="reserve-q-backend-handoff.mp4">Download the MP4</a>
+    </video>
+    <nav class="actions" aria-label="Handoff resources">
+      <a class="download" href="reserve-q-backend-handoff.mp4" download>Download MP4</a>
+      <a href="https://www.figma.com/design/rC6mb9YluleQG0EOTi7ZeX/KK9_FacilityBooking_UI-Redesign?node-id=1-98">Figma design</a>
+      <a href="https://github.com/kkfacilitiesbookingsystems/KK9FASILITY-BOOKING-SYSTEM/blob/d731b829c30f5d10101c3df951494a43b614c935/reserve-q-preview/app.js">Frontend code reviewed in the video</a>
+    </nav>
+    <div class="columns">
+      <section aria-labelledby="chapters">
+        <h2 id="chapters">Video chapters</h2>
+        <ol>
+          <li><time datetime="PT4.5S">0:04</time> Facility catalogue</li>
+          <li><time datetime="PT12S">0:12</time> Availability and blocked slots</li>
+          <li><time datetime="PT21S">0:21</time> Booking details and sign-in</li>
+          <li><time datetime="PT29.5S">0:29</time> Booking request payload</li>
+          <li><time datetime="PT40S">0:40</time> Confirmation and failures</li>
+          <li><time datetime="PT48S">0:48</time> My bookings and JTK questions</li>
+          <li><time datetime="PT56S">0:56</time> Tablet and desktop layouts</li>
+          <li><time datetime="PT1M2S">1:02</time> Integration checks</li>
+        </ol>
+      </section>
+      <section aria-labelledby="checks">
+        <h2 id="checks">What to verify</h2>
+        <ul>
+          <li>Facility hours, closures, maintenance and limits come from the current settings.</li>
+          <li>Occupied slots stay unavailable, and conflicts produce a readable error on submission.</li>
+          <li><code>submitBooking</code> returns a reference for the pending request.</li>
+          <li>Expired Google sign-in preserves entered details so the user can retry.</li>
+          <li><code>getMyBookings</code> returns the signed-in user’s bookings, and <code>askQuestion</code> reaches JTK.</li>
+        </ul>
+        <p class="note">The video uses exported Figma frames and illustrative values. The code link points to the revision used for the implementation notes.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
