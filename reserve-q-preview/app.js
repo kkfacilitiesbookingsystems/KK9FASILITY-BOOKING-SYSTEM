@@ -49,6 +49,7 @@ let heldSlots = {}; // The selection while new dates are being loaded or correct
 let maxBlocksPerBooking = 0; // Booking rules limit; 0 = not known, the server still checks.
 let maintenanceMode = false;
 let closures = []; // Closed dates set by managers: { facility ("ALL" = every one), from, to, reason }
+let myBookings = []; // The newest bookings of the person logged in, for the weekly limit
 let myActive = { count: 0, limit: 0 }; // Active bookings of the person logged in; limit 0 = no limit
 let currentFilter = "all";
 let faqFilter = "all";
@@ -173,7 +174,7 @@ function parseFacilities(data) {
     const cells = row.c || [], facility = String(getCellValue(cells[0])).trim();
     if (!facility || facility.toLowerCase() === "facility") return null;
     const status = String(getCellValue(cells[3]) || "ACTIVE").trim().toUpperCase();
-    return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE", guests: /^(yes|true)$/i.test(String(getCellValue(cells[4])).trim()), letterRequired: /^(yes|true)$/i.test(String(getCellValue(cells[5])).trim()), photos: (String(getCellValue(cells[6]) || "").match(/[\w-]{20,}/g) || []).slice(0, MAX_FACILITY_PHOTOS), kk9: (String(getCellValue(cells[7]) || "").trim().toUpperCase().match(/^(ASK|ONLY)$/) || [""])[0] };
+    return { facility, openingTime: normalizeSheetTime(cells[1]), closingTime: normalizeSheetTime(cells[2]), status: status === "ACTIVE" ? "ACTIVE" : "INACTIVE", guests: /^(yes|true)$/i.test(String(getCellValue(cells[4])).trim()), letterRequired: /^(yes|true)$/i.test(String(getCellValue(cells[5])).trim()), photos: (String(getCellValue(cells[6]) || "").match(/[\w-]{20,}/g) || []).slice(0, MAX_FACILITY_PHOTOS), kk9: (String(getCellValue(cells[7]) || "").trim().toUpperCase().match(/^(ASK|ONLY)$/) || [""])[0], weekly: Math.max(0, Math.floor(Number(getCellValue(cells[8])) || 0)) };
   }).filter(Boolean);
 }
 function parseClosures(data) {
@@ -405,6 +406,7 @@ async function openFacilityDetail(facility) {
   renderClosures("detailClosures", facility);
   $("detailLetter").classList.toggle("hidden", !facility.letterRequired);
   $("detailKk9").classList.toggle("hidden", facility.kk9 !== "ONLY");
+  setText("detailWeekly", facility.weekly ? `Students: ${timesLabel(facility.weekly)} a week` : ""); $("detailWeekly").classList.toggle("hidden", !facility.weekly);
   $("detailGallery").replaceChildren(...Array.from({ length: photoCount }, (_, i) => createMedia(facility, i, i ? 800 : 1600)));
   $("detailBookButton").disabled = !isBookable(facility); $("viewFullCalendar").disabled = !isBookable(facility);
   $("relatedGrid").replaceChildren(...facilities.filter(f => f !== facility).slice(0, 3).map(facilityCard));
@@ -438,6 +440,8 @@ function openFacility(facility) {
   $("availabilityContainer").replaceChildren(element("p", "empty muted", "Choose a date to load available time slots."));
   bookingForm.reset(); resetBookerType(); renderLetter(); hideMessage("submissionMessage"); validateEmail(); validateMatric(); validatePhone();
   updateBookingSummary(); showPage("booking", "facilities");
+  // After a page refresh the login is remembered, but not yet the details and past bookings.
+  if (signedIn() && !myBookingsLoaded) loadProfile().then(data => { if (data && pages.details.classList.contains("active")) fillFromAccount(); });
   const preferred = $("searchDate").value;
   if (preferred && preferred >= todayKL()) { startDate.value = endDate.value = preferred; updateDates(true); }
 }
@@ -614,6 +618,32 @@ function selectionProblem(blocks) {
   }
   return "";
 }
+// Weekly limit per student at some facilities (Monday to Sunday). The server makes the same check,
+// and also counts bookings made with the same matric number under another email.
+function timesLabel(n) { return n + (n === 1 ? " time" : " times"); }
+function weekStart(date) { const d = parseDateOnly(date); return dateISO(addDay(d, -((d.getDay() + 6) % 7))); }
+function countPerWeek(blocks) {
+  const weeks = {}, ends = {};
+  [...blocks].sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime)).forEach(b => {
+    if (ends[b.date] !== b.startTime) weeks[weekStart(b.date)] = (weeks[weekStart(b.date)] || 0) + 1;
+    ends[b.date] = b.endTime;
+  });
+  return weeks;
+}
+function renderWeekly() {
+  const limit = selectedFacility && selectedFacility.weekly || 0, wanted = limit ? countPerWeek(selectedBlocks()) : {}, used = {};
+  if (limit && signedIn()) myBookings.filter(b => (b.status === "PENDING" || b.status === "APPROVED") && normalizeName(b.facility) === normalizeName(selectedFacility.facility))
+    .forEach(b => Object.entries(countPerWeek(b.slots)).forEach(([week, n]) => { used[week] = (used[week] || 0) + n; }));
+  const span = week => dateLabel(week) + " – " + dateLabel(dateISO(addDay(parseDateOnly(week), 6)));
+  const weeks = Object.keys(wanted).sort(), over = weeks.filter(week => (used[week] || 0) + wanted[week] > limit);
+  let text = `Each student can book this facility ${timesLabel(limit)} a week (Monday to Sunday). Each day counts as one time.`;
+  if (over.length) text += over.map(week => ` In the week ${span(week)} you ${used[week] ? "already have " + used[week] + " and " : ""}picked ${timesLabel(wanted[week])}.`).join("") + " Choose fewer days or another week, or a student request will not be accepted.";
+  else text += weeks.filter(week => used[week]).map(week => ` You already have ${used[week]} in the week ${span(week)}.`).join("");
+  ["weeklyNote", "weeklyNotice"].forEach(id => {
+    if (!limit || (id === "weeklyNotice" && (bookerType !== "STUDENT" || !over.length))) hideMessage(id);
+    else showMessage(id, text, over.length ? "warning" : "info");
+  });
+}
 function updateBookingSummary() {
   const blocks = selectedBlocks(), count = Object.values(selectedSlotsByDate).reduce((total, slots) => total + slots.length, 0);
   setText("summaryFacility", selectedFacility ? title(selectedFacility) : "—");
@@ -622,6 +652,7 @@ function updateBookingSummary() {
   setText("summaryCount", count ? `${count} ${count === 1 ? "slot" : "slots"} selected` : "Total"); setText("summaryHours", durationLabel(count * SLOT_INTERVAL));
   const problem = selectionProblem(blocks), rule = $("summaryRule");
   rule.textContent = problem; rule.classList.toggle("hidden", !problem);
+  renderWeekly();
   $("continueButton").disabled = !count || !isBookable(selectedFacility) || Boolean(problem);
   const sharedDays = Object.keys(selectedSlotsByDate).filter(d => (selectedSlotsByDate[d] || []).some(s =>
     slotState(currentBookingsByDate[d] || [], timeToMinutes(s.start), timeToMinutes(s.end)) === "pending"));
@@ -709,6 +740,7 @@ function renderBookerType() {
   if (info.pattern) { setText("matricLabel", info.idLabel); $("matricNumber").placeholder = info.idHint; setText("matricError", info.idError); }
   validateMatric();
   renderKk9();
+  renderWeekly();
 }
 // Digits as on the matric card (e.g. 24001958), or the older style with letters or a slash (e.g. U2102345/1).
 // Keep in step with validateBookerDetails_ in the Apps Script.
@@ -944,7 +976,7 @@ function setAuth(credential) {
   if (!info || !info.email) return false;
   const previous = auth && auth.email;
   auth = { credential, email: String(info.email).toLowerCase(), name: info.name || "", picture: info.picture || "", exp: Number(info.exp) || 0 };
-  if (previous !== auth.email) { myProfile = null; myBookingsLoaded = false; }
+  if (previous !== auth.email) { myProfile = null; myBookingsLoaded = false; myBookings = []; }
   try { localStorage.setItem(AUTH_KEY, JSON.stringify(auth)); } catch (e) {}
   return true;
 }
@@ -957,7 +989,7 @@ function signOut(forget = true) {
   if (forget) ["bookerName", "matricNumber", "phone", "organisation", "email", "kk9Room"].forEach(id => { $(id).value = ""; });
   if (forget) $("kk9Student").checked = false;
   if (forget) resetBookerType();
-  myActive = { count: 0, limit: 0 }; renderLimit();
+  myBookings = []; myActive = { count: 0, limit: 0 }; renderLimit(); renderWeekly();
   renderAccount();
 }
 function renderAccount() {
@@ -1086,6 +1118,7 @@ function renderMyBookings(data) {
   const bookings = data.bookings;
   myActive = { count: data.activeCount || 0, limit: data.activeLimit || 0 };
   renderLimit();
+  myBookings = bookings; renderWeekly();
   myBookingsLoaded = true;
   hideMessage("myBookingsMessage");
   $("myBookingsSignedOut").classList.add("hidden");
