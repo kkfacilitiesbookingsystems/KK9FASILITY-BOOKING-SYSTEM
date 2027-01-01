@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://kk9booking.pages.dev/sitemap.xml
