@@ -50,6 +50,7 @@ let maxBlocksPerBooking = 0; // Booking rules limit; 0 = not known, the server s
 let maintenanceMode = false;
 let closures = []; // Closed dates set by managers: { facility ("ALL" = every one), from, to, reason }
 let myBookings = []; // The newest bookings of the person logged in, for the weekly limit
+let myBlocked = ""; // Why this person can't make new bookings, or "". The server makes the same check.
 let myActive = { count: 0, limit: 0 }; // Active bookings of the person logged in; limit 0 = no limit
 let currentFilter = "all";
 let faqFilter = "all";
@@ -615,6 +616,7 @@ function durationLabel(minutes) {
 }
 // Why this selection cannot be booked yet ("" = fine). The server makes the same checks.
 function selectionProblem(blocks) {
+  if (myBlocked) return myBlocked;
   const gapDays = oneBlockPerDay ? [...new Set(blocks.map(b => b.date).filter((d, i, all) => all.indexOf(d) !== i))] : [];
   if (gapDays.length) return "Each day must be one continuous block of time. Remove the gaps on " + gapDays.map(d => dateLabel(d)).join(", ") + ", or book the other times separately.";
   if (maxBlocksPerBooking && blocks.length > maxBlocksPerBooking) {
@@ -850,7 +852,7 @@ async function submitBooking(event) {
     try { result = await response.json(); } catch (e) { throw new Error("The booking system did not answer. Please try again in a moment."); }
     if (!result || !result.success) {
       const message = (result && result.message) || "Failed to submit booking.";
-      if (/sign in/i.test(message)) { signOut(false); showLogin("details", "Your login has expired. Log in again to submit. Your details are kept."); return; }
+      if (/please sign in (again|with google)/i.test(message)) { signOut(false); showLogin("details", "Your login has expired. Log in again to submit. Your details are kept."); return; }
       throw new Error(message);
     }
     myBookingsLoaded = false;
@@ -987,7 +989,7 @@ function signOut(forget = true) {
   if (forget && had && window.google && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect();
   if (forget) ["bookerName", "matricNumber", "phone", "organisation", "email", "kk9Room"].forEach(id => { $(id).value = ""; });
   if (forget) $("kk9Student").checked = false;
-  myBookings = []; myActive = { count: 0, limit: 0 }; renderLimit(); updateBookingSummary();
+  myBookings = []; myBlocked = ""; renderBlocked(); myActive = { count: 0, limit: 0 }; renderLimit(); updateBookingSummary();
   renderAccount();
 }
 function renderAccount() {
@@ -1070,7 +1072,7 @@ async function callAccountApi(action, extra = {}) {
   try { result = await response.json(); } catch (e) { throw new Error("The booking system did not answer. Please try again in a moment."); }
   if (!result || !result.success) {
     const message = (result && result.message) || "Something went wrong.";
-    if (/sign in/i.test(message)) { signOut(false); const err = new Error(message); err.loginExpired = true; throw err; }
+    if (/please sign in (again|with google)/i.test(message)) { signOut(false); const err = new Error(message); err.loginExpired = true; throw err; }
     throw new Error(message);
   }
   return result.data;
@@ -1119,7 +1121,11 @@ function renderLimit() {
   if (signedIn() && full) showMessage("limitNotice", `You already have ${count} active ${count === 1 ? "booking" : "bookings"} and the limit is ${limit}, so a new request will not be accepted. You can book again once one has finished or been cancelled.`, "warning");
   else hideMessage("limitNotice");
 }
+function renderBlocked() {
+  ["blockedNotice", "myBlockedNotice"].forEach(id => { if (myBlocked) showMessage(id, myBlocked, "error"); else hideMessage(id); });
+}
 function renderMyBookings(data) {
+  myBlocked = data.blocked || ""; renderBlocked();
   const bookings = data.bookings;
   myActive = { count: data.activeCount || 0, limit: data.activeLimit || 0 };
   renderLimit();
@@ -1265,6 +1271,14 @@ function openReport(facilityName, bookingId = "") {
   reportBookingId = match ? bookingId : "";
   hideMessage("reportMessage");
 }
+// Broken things go to the UM Helpdesk, so the rest of the form is hidden. A website problem has no facility.
+function renderReportType() {
+  const type = $("reportType").value, helpdesk = type === "HELPDESK";
+  $("reportHelpdesk").classList.toggle("hidden", !helpdesk);
+  $("reportRest").classList.toggle("hidden", helpdesk);
+  $("reportFacilityGroup").classList.toggle("hidden", helpdesk || type === "Website problem");
+  hideMessage("reportMessage");
+}
 function renderReportPhoto() {
   const file = $("reportPhoto").files[0];
   setText("reportPhotoName", file ? file.name : "No picture chosen");
@@ -1290,10 +1304,11 @@ async function shrinkPhoto(file) {
 }
 async function sendReport() {
   if (sendingReport) return;
-  const facility = $("reportFacility").value, type = $("reportType").value, description = $("reportText").value.trim();
+  const type = $("reportType").value, facility = type === "Website problem" ? "Website" : $("reportFacility").value, description = $("reportText").value.trim();
+  if (type === "HELPDESK") return;
   if (!facility || !type || description.length < 5) {
-    showMessage("reportMessage", !facility ? "Please choose the facility." : !type ? "Please choose what kind of problem it is." : "Please describe the problem (at least a few words).");
-    $(!facility ? "reportFacility" : !type ? "reportType" : "reportText").focus();
+    showMessage("reportMessage", !type ? "Please choose what kind of problem it is." : !facility ? "Please choose the facility." : "Please describe the problem (at least a few words).");
+    $(!type ? "reportType" : !facility ? "reportFacility" : "reportText").focus();
     return;
   }
   if (!signedIn()) { showLogin("report", "Log in with Google to send your report. What you filled in is kept."); return; }
@@ -1301,10 +1316,10 @@ async function sendReport() {
   const button = $("reportSend"), file = $("reportPhoto").files[0];
   button.disabled = true; button.textContent = "Sending…"; hideMessage("reportMessage");
   try {
-    const details = { facility, type, description, bookingId: reportBookingId };
+    const details = { facility, type, description, bookingId: type === "Website problem" ? "" : reportBookingId };
     if (file) details.photo = { data: await shrinkPhoto(file) };
     const result = await callAccountApi("reportProblem", details);
-    $("reportForm").reset(); reportBookingId = ""; renderReportPhoto();
+    $("reportForm").reset(); reportBookingId = ""; renderReportPhoto(); renderReportType();
     showMessage("reportMessage", "Thank you! Your report " + result.id + " was sent to JTK.", "success");
   } catch (error) {
     if (error.loginExpired) showLogin("report", "Your login expired. Log in again to send your report. What you filled in is kept.");
@@ -1313,6 +1328,7 @@ async function sendReport() {
 }
 $("reportForm").addEventListener("submit", event => { event.preventDefault(); sendReport(); });
 $("reportFacility").addEventListener("change", () => { reportBookingId = ""; });
+$("reportType").addEventListener("change", renderReportType);
 $("reportPhoto").addEventListener("change", renderReportPhoto);
 $("reportPhotoRemove").addEventListener("click", () => { $("reportPhoto").value = ""; renderReportPhoto(); $("reportPhoto").focus(); });
 $("detailReport").addEventListener("click", () => openReport(detailedFacility.facility));

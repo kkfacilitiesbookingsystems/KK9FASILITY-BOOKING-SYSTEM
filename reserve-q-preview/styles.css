@@ -95,6 +95,11 @@ h3 { font-size: 16px; line-height: 1.45; font-weight: 700; }
 .nav-inner a[aria-current="page"] { color: var(--brand-dark); background: var(--brand-light); font-weight: 700; box-shadow: inset 0 -3px 0 var(--accent); text-decoration: none; }
 
 .notices:empty { display: none; }
+.report-helpdesk { margin-top: 16px; padding: 16px; border: 1px solid #b8cceb; border-radius: 12px; background: var(--surface-muted); }
+.report-helpdesk.hidden, #reportRest.hidden { display: none; }
+.report-helpdesk p { margin: 0 0 12px; }
+#reportRest .question-actions { margin-top: 16px; }
+.question-panel > p a, details[data-category] p a { color: var(--brand); font-weight: 700; text-decoration: underline; }
 .notices .message { margin-top: 12px; }
 .message { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px 16px; margin-bottom: 16px; font-size: 14px; }
 .message.loading, .message.demo, .message.info { color: var(--brand); background: var(--brand-light); border-color: #cdd7f5; }
@@ -486,8 +491,6 @@ h3 { font-size: 16px; line-height: 1.45; font-weight: 700; }
 .about-benefit p { color: var(--muted); }
 .about-team-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 16px; }
 .about-member { display: flex; flex-direction: column; gap: 0; padding: 0; overflow: hidden; }
-.about-portrait { width: 100%; aspect-ratio: 10 / 11; background: var(--surface-muted); overflow: hidden; }
-.about-portrait img { width: 100%; height: 100%; object-fit: cover; object-position: center; }
 .about-member-copy { display: flex; flex-direction: column; flex: 1; min-width: 0; padding: 16px; }
 .about-member p { color: var(--brand); font-weight: 600; margin-top: auto; }
 .about-content .team-heading h2 { font-size: 32px; line-height: 40px; }
@@ -647,7 +650,6 @@ h3 { font-size: 16px; line-height: 1.45; font-weight: 700; }
 .about-content .team-heading h2 { color: var(--brand-dark); }
 .about-member { background: var(--brand); border-color: #234da4; box-shadow: 0 4px 10px #1c439a12; }
 .about-member:nth-child(even) { background: #244f9f; }
-.about-portrait { background: #dbe7ff; }
 .about-member-copy { border-top: 4px solid var(--accent); }
 .about-member h3 { color: #fff; }
 .about-member p { color: #ffe08b; }
