@@ -315,11 +315,102 @@ function setNav(name) {
     else link.removeAttribute("aria-current");
   });
 }
-function showPage(name, navigation = name) {
+function showPage(name, navigation = name, replace = false) {
+  const changed = !pages[name].classList.contains("active");
+  // Leaving the login page means the person gave up on what they were going to do after logging in.
+  if (name !== "login" && pages.login.classList.contains("active")) afterLogin = null;
   Object.entries(pages).forEach(([key, page]) => page.classList.toggle("active", key === name));
   document.body.classList.toggle("booking-flow", ["booking", "details"].includes(name));
   setNav(navigation);
   window.scrollTo({ top: 0, behavior: "instant" });
+  const heading = pages[name].querySelector("h1");
+  document.title = name === "facility" ? HOME_TITLE : heading.textContent + " | Reserve-Q";
+  setAddress({ facility: navigation === "facilities" ? "facilities" : "home", facilityDetail: detailedFacility ? "facility=" + encodeURIComponent(detailedFacility.facility) : "facilities" }[name] || name, replace);
+  // Screen readers and keyboards continue at the new page's heading.
+  if (changed && appReady) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+  saveDraft(); renderDraftBar();
+}
+// ---------- Address, Back and Forward ----------
+// Every step has its own address, so the browser's Back button goes one step back instead of leaving the site.
+const HOME_TITLE = document.title;
+let appReady = false, followingAddress = false;
+function setAddress(hash, replace = false) {
+  if (followingAddress || location.hash === "#" + hash) return;
+  const from = location.hash.slice(1);
+  if (replace || !appReady) history.replaceState(history.state, "", "#" + hash); else history.pushState({ from }, "", "#" + hash);
+}
+// Opens the page that belongs to the address: Back, Forward, a shared link or a typed address.
+function followAddress() {
+  const hash = location.hash.slice(1);
+  followingAddress = true;
+  try {
+    if (hash.startsWith("facility=")) {
+      let name = ""; try { name = normalizeName(decodeURIComponent(hash.slice(9))); } catch (e) {}
+      const facility = facilities.find(f => normalizeName(f.facility) === name);
+      if (facility) openFacilityDetail(facility); else navigate("facilities");
+    } else if (hash === "booking") { if (selectedFacility) returnToBooking(); else navigate("facilities"); }
+    else if (hash === "details") {
+      if (!selectedFacility || !selectedBlocks().length) { if (selectedFacility) returnToBooking(); else navigate("facilities"); }
+      else if (signedIn()) showDetailsForm(); else showLogin("details", "Log in to finish your booking. Your selected slots are kept.");
+    } else if (hash === "success") { if (lastBookingId) showPage("success", "status"); else navigate("status"); }
+    else if (hash === "" || PAGE_NAMES.includes(hash)) navigate(hash || "home");
+  } finally { followingAddress = false; }
+}
+const PAGE_NAMES = ["home", "facilities", "status", "faq", "contact", "report", "approval", "how", "about", "login"];
+window.addEventListener("popstate", () => { if (appReady) followAddress(); });
+// Back to the dates: times may have been taken, or have passed, in the meantime.
+function returnToBooking() {
+  showPage("booking", "facilities");
+  if (selectedStartDate && selectedEndDate && !dateRangeProblem()) updateDates(false);
+}
+// The page's own back buttons: the same as the browser's Back when that leads to the dates.
+function backToDates() {
+  if (history.state && history.state.from === "booking" && location.hash === "#details") history.back(); else returnToBooking();
+}
+// ---------- Unfinished booking ----------
+// Kept in this browser tab only, until it is sent, the person logs out, or the tab is closed.
+const DRAFT_KEY = "reserveq_draft", DRAFT_FIELDS = ["purpose", "bookerName", "matricNumber", "phone", "organisation", "kk9Room"];
+let restoringDraft = false;
+function clearDraft() { try { sessionStorage.removeItem(DRAFT_KEY); } catch (e) {} }
+function saveDraft() {
+  if (!appReady || restoringDraft) return;
+  const held = Object.keys(heldSlots).length ? heldSlots : selectedSlotsByDate;
+  if (!selectedFacility || !Object.values(held).some(slots => slots.length)) { clearDraft(); return; }
+  const fields = Object.fromEntries(DRAFT_FIELDS.map(id => [id, $(id).value]));
+  try { sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ facility: selectedFacility.facility, start: startDate.value, end: endDate.value, slots: held, fields, kk9: $("kk9Student").checked, email: bookerEmail, nameTyped })); } catch (e) {}
+}
+// After a page refresh: put the unfinished booking back, then open the step in the address.
+async function restoreDraft() {
+  let draft = null;
+  try { draft = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || "null"); } catch (e) {}
+  const facility = draft && facilities.find(f => f.facility === draft.facility);
+  if (!facility || !isBookable(facility) || !draft.start || !draft.end || !draft.slots) { clearDraft(); return; }
+  const other = draft.email && auth && auth.email !== draft.email;
+  restoringDraft = true;
+  try {
+    resetBooking(facility);
+    startDate.value = draft.start; endDate.value = draft.end;
+    selectedSlotsByDate = draft.slots;
+    if (!other) {
+      bookerEmail = draft.email || ""; nameTyped = Boolean(draft.nameTyped);
+      DRAFT_FIELDS.forEach(id => { $(id).value = (draft.fields && draft.fields[id]) || ""; });
+      $("kk9Student").checked = Boolean(draft.kk9);
+    }
+    renderBookerType();
+    await updateDates(false);
+  } finally { restoringDraft = false; }
+}
+function renderDraftBar() {
+  const active = Object.entries(pages).find(([, page]) => page.classList.contains("active")), count = selectedBlocks().length;
+  const show = Boolean(selectedFacility && count && active && !["booking", "details", "login", "success"].includes(active[0]));
+  $("draftBar").classList.toggle("hidden", !show);
+  if (show) setText("draftText", `You have an unfinished booking: ${title(selectedFacility)}, ${dateLabel(selectedBlocks()[0].date)}${count > 1 ? ` and ${count - 1} more` : ""}.`);
+}
+function discardBooking() {
+  selectedFacility = null; selectedStartDate = selectedEndDate = selectedDay = "";
+  selectedSlotsByDate = {}; heldSlots = {}; currentBookingsByDate = {};
+  ++availabilityRequest;
+  clearDraft(); updateBookingSummary(); renderDraftBar();
 }
 function navigate(target) {
   if (target === "home" || target === "facilities" || target === "how") {
@@ -329,9 +420,10 @@ function navigate(target) {
     return;
   }
   if (target === "status") { showPage("status", "status"); loadMyBookings(); return; }
-  if (target === "login") { showLogin(); return; }
+  if (target === "login") { if (signedIn()) navigate("status"); else showLogin(selectedFacility && selectedBlocks().length ? "details" : null); return; }
   if (target === "about") { location.assign("about.html"); return; }
   showPage("faq", "faq");
+  if (["contact", "report", "approval"].includes(target)) setAddress(target, true);
   if (target === "approval" || target === "contact") { faqFilter = "all"; $("faqSearch").value = ""; renderFaq(); }
   if (target === "approval") { $("approval").open = true; $("approval").scrollIntoView({ block: "start" }); }
   if (target === "contact") $("contact").scrollIntoView({ block: "center", behavior: "instant" });
@@ -374,18 +466,24 @@ function makeSlots(facility, date, bookings, interactive) {
     const selected = (selectedSlotsByDate[date] || []).some(slot => slot.start === first);
     const past = state !== "booked" && isPast(date, start);
     const display = past ? "past" : state;
+    const mine = state === "pending" && myPendingAt(facility, date, start, end);
     const chip = element(interactive ? "button" : "span", "slot " + display + (interactive && selected ? " selected" : ""), `${first} - ${last}`);
     if (interactive) {
       chip.type = "button";
       // Only approved bookings block a time; a pending request can still be requested by others.
       chip.disabled = state === "booked" || past || !isBookable(facility);
       chip.setAttribute("aria-pressed", String(selected));
-      chip.setAttribute("aria-label", `${dateLabel(date)}, ${first} to ${last}, ${display === "past" ? "elapsed" : state === "pending" ? "requested by someone else, still open" : state}`);
+      chip.setAttribute("aria-label", `${dateLabel(date)}, ${first} to ${last}, ${display === "past" ? "elapsed" : mine ? "requested by you" : state === "pending" ? "requested by someone else, still open" : state}`);
       chip.addEventListener("click", () => toggleSlot(date, first, last, chip));
     } else chip.title = display === "past" ? "Elapsed" : state[0].toUpperCase() + state.slice(1);
     grid.append(chip);
   }
   return grid;
+}
+// Is this pending time the visitor's own request?
+function myPendingAt(facility, date, start, end) {
+  return signedIn() && myBookings.some(b => b.status === "PENDING" && normalizeName(b.facility) === normalizeName(facility.facility) &&
+    b.slots.some(s => s.date === date && start < timeToMinutes(s.endTime) && end > timeToMinutes(s.startTime)));
 }
 function renderDayTabs(dates, activeDate, onSelect, showCounts = false) {
   const tabs = element("div", "day-tabs"); tabs.setAttribute("role", "group"); tabs.setAttribute("aria-label", "Booking dates");
@@ -434,7 +532,17 @@ async function openFacilityDetail(facility) {
 }
 function openFacility(facility) {
   if (!isBookable(facility)) return;
-  selectedFacility = facility;
+  // The same facility again: carry on with the unfinished booking.
+  if (selectedFacility && selectedFacility.facility === facility.facility && selectedBlocks().length) { returnToBooking(); return; }
+  resetBooking(facility);
+  showPage("booking", "facilities");
+  // After a page refresh the login is remembered, but not yet the details and past bookings.
+  if (signedIn() && !myBookingsLoaded) loadProfile().then(data => { if (data && pages.details.classList.contains("active")) fillFromAccount(); });
+  const preferred = $("searchDate").value;
+  if (preferred && preferred >= todayKL()) { startDate.value = endDate.value = preferred; updateDates(true); }
+}
+function resetBooking(facility) {
+  selectedFacility = facility; wholeDayNote = { date: "", text: "" }; nameTyped = false;
   ++availabilityRequest;
   selectedStartDate = selectedEndDate = selectedDay = "";
   selectedSlotsByDate = {}; heldSlots = {}; currentBookingsByDate = {};
@@ -444,11 +552,7 @@ function openFacility(facility) {
   renderClosures("bookingClosures", facility);
   $("availabilityContainer").replaceChildren(element("p", "empty muted", "Choose a date to load available time slots."));
   bookingForm.reset(); renderBookerType(); renderLetter(); hideMessage("submissionMessage"); validateEmail(); validateMatric(); validatePhone();
-  updateBookingSummary(); showPage("booking", "facilities");
-  // After a page refresh the login is remembered, but not yet the details and past bookings.
-  if (signedIn() && !myBookingsLoaded) loadProfile().then(data => { if (data && pages.details.classList.contains("active")) fillFromAccount(); });
-  const preferred = $("searchDate").value;
-  if (preferred && preferred >= todayKL()) { startDate.value = endDate.value = preferred; updateDates(true); }
+  updateBookingSummary();
 }
 function setDateError(text) {
   if (text) showMessage("dateError", text); else hideMessage("dateError");
@@ -477,13 +581,16 @@ function restoreSelection() {
 }
 async function updateDates(startChanged) {
   const request = ++availabilityRequest;
-  const wasOneDay = selectedStartDate === selectedEndDate;
+  const wasOneDay = selectedStartDate === selectedEndDate, oldDates = selectedStartDate + selectedEndDate, oldDay = selectedDay;
   if (Object.values(selectedSlotsByDate).some(slots => slots.length)) heldSlots = selectedSlotsByDate;
   selectedStartDate = startDate.value;
   // A new start date also moves the end date, unless that would drop selected days or shorten a chosen range.
   if (startChanged && selectedStartDate && (!endDate.value || endDate.value < selectedStartDate || (wasOneDay && !Object.keys(heldSlots).length))) endDate.value = selectedStartDate;
   selectedEndDate = endDate.value;
-  endDate.min = selectedStartDate || todayKL();
+  // Setting min again, even to the same date, wipes a date that is being typed.
+  const earliest = selectedStartDate || todayKL();
+  if (endDate.min !== earliest) endDate.min = earliest;
+  if (oldDates !== selectedStartDate + selectedEndDate) wholeDayNote = { date: "", text: "" };
   selectedSlotsByDate = {}; currentBookingsByDate = {}; selectedDay = "";
   hideMessage("selectionNotice");
   const problem = dateRangeProblem();
@@ -498,7 +605,7 @@ async function updateDates(startChanged) {
     if (request !== availabilityRequest) return;
     renderClosures("bookingClosures", selectedFacility);
     currentBookingsByDate = bookings; restoreSelection();
-    selectedDay = Object.keys(selectedSlotsByDate).sort()[0] || selectedStartDate;
+    selectedDay = oldDates === selectedStartDate + selectedEndDate && oldDay ? oldDay : Object.keys(selectedSlotsByDate).sort()[0] || selectedStartDate;
     renderAvailabilityMatrix(); updateBookingSummary();
   } catch (error) {
     if (request === availabilityRequest) $("availabilityContainer").replaceChildren(element("p", "message error", "Failed to load availability. Change the date or try again."));
@@ -551,7 +658,10 @@ function makeDayTools(date) {
     wholeDayNote.date === date && wholeDayNote.text ? wholeDayNote.text
       : free.length ? "Tip: \"Whole day\" selects every free time on " + dateLabel(date) + "." : "No free times left on " + dateLabel(date) + ".");
   note.setAttribute("aria-live", "polite");
-  tools.append(note, button);
+  const refresh = element("button", "button ghost day-tools-button", "Refresh times"); refresh.type = "button";
+  refresh.addEventListener("click", () => updateDates(false));
+  const buttons = element("div", "day-tools-buttons"); buttons.append(refresh, button);
+  tools.append(note, buttons);
   return tools;
 }
 // What "Whole day" selects: every free slot, or the longest free stretch under the one-block rule.
@@ -670,9 +780,10 @@ function updateBookingSummary() {
   const problem = selectionProblem(blocks), rule = $("summaryRule");
   rule.textContent = problem; rule.classList.toggle("hidden", !problem);
   renderWeekly();
+  saveDraft(); renderDraftBar();
   $("continueButton").disabled = !count || !isBookable(selectedFacility) || Boolean(problem);
   const sharedDays = Object.keys(selectedSlotsByDate).filter(d => (selectedSlotsByDate[d] || []).some(s =>
-    slotState(currentBookingsByDate[d] || [], timeToMinutes(s.start), timeToMinutes(s.end)) === "pending"));
+    slotState(currentBookingsByDate[d] || [], timeToMinutes(s.start), timeToMinutes(s.end)) === "pending" && !myPendingAt(selectedFacility, d, timeToMinutes(s.start), timeToMinutes(s.end))));
   const shared = $("summaryShared");
   if (shared) {
     shared.textContent = sharedDays.length ? "Someone else has also requested some of these times (" + sharedDays.map(d => dateLabel(d)).join(", ") + "). You can still send your request; JTK will approve one." : "";
@@ -682,12 +793,14 @@ function updateBookingSummary() {
 function showDetailsForm() {
   const blocks = selectedBlocks();
   if (!blocks.length || !isBookable(selectedFacility)) return;
-  if (selectionProblem(blocks)) { updateBookingSummary(); return; }
+  if (selectionProblem(blocks)) { updateBookingSummary(); showPage("booking", "facilities", pages.login.classList.contains("active")); return; }
+  // A time can pass while the page is open.
+  if (Object.entries(selectedSlotsByDate).some(([date, slots]) => slots.some(s => isPast(date, timeToMinutes(s.start))))) { returnToBooking(); return; }
   const minutes = Object.values(selectedSlotsByDate).reduce((total, slots) => total + slots.length * SLOT_INTERVAL, 0);
   setText("detailsFacility", title(selectedFacility)); setText("detailsHours", durationLabel(minutes));
   $("detailsSlots").replaceChildren(...blocks.map(slot => element("li", "", `${dateLabel(slot.date)} · ${slot.startTime} - ${slot.endTime}`)));
   fillFromAccount();
-  showPage("details", "facilities");
+  showPage("details", "facilities", pages.login.classList.contains("active"));
 }
 function validateEmail() {
   const input = $("email"), value = input.value.trim(), valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
@@ -831,6 +944,8 @@ async function submitBooking(event) {
   event.preventDefault();
   if (!signedIn()) { showLogin("details", "Your login has expired. Log in again to submit. Your details are kept."); return; }
   if (submitting) return;
+  // Only spaces is not an answer.
+  ["purpose", "bookerName", "matricNumber", "organisation", "kk9Room"].forEach(id => { $(id).value = $(id).value.trim(); });
   validateMatric();
   validatePhone();
   validateKk9Room();
@@ -843,19 +958,22 @@ async function submitBooking(event) {
   const payload = { action: "submitBooking", dateSlots, facility: selectedFacility.facility, purpose: $("purpose").value.trim(), bookerType, bookerName: $("bookerName").value.trim(), matricNumber: $("matricNumber").value.trim(), email: $("email").value.trim(), phone: $("phone").value.trim(), organisation: $("organisation").value.trim(), idToken: auth.credential };
   if (kk9Asked() && $("kk9Student").checked) { payload.kk9Student = true; payload.kk9Room = $("kk9Room").value.trim(); }
   if (["purpose", "bookerName", "matricNumber", "email", "phone", "organisation"].some(key => !payload[key])) { showMessage("submissionMessage", "Complete all required fields before submitting."); return; }
+  const sentAt = Date.now();
   submitting = true; $("submitButton").disabled = true; setText("submitButton", "Submitting booking…"); showMessage("submissionMessage", "Sending your booking. This can take up to 20 seconds. Please keep this page open.", "info");
   try {
     const letter = $("letterFile").files[0];
     if (letter) payload.letter = { name: letter.name, data: await readLetterData(letter) };
-    const response = await fetch(APPS_SCRIPT_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload) });
     let result;
-    try { result = await response.json(); } catch (e) { throw new Error("The booking system did not answer. Please try again in a moment."); }
+    try {
+      const response = await fetch(APPS_SCRIPT_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(90000) });
+      result = await response.json();
+    } catch (e) { result = await findSentBooking(payload, sentAt); } // no answer: the booking may still have been saved
     if (!result || !result.success) {
       const message = (result && result.message) || "Failed to submit booking.";
       if (/please sign in (again|with google)/i.test(message)) { signOut(false); showLogin("details", "Your login has expired. Log in again to submit. Your details are kept."); return; }
       throw new Error(message);
     }
-    myBookingsLoaded = false;
+    myBookingsLoaded = false; discardBooking();
     loadProfile(); // the number of active bookings has changed
     lastBookingId = result.bookingId;
     setText("confBookingId", result.bookingId);
@@ -865,16 +983,35 @@ async function submitBooking(event) {
     setText("confRoom", payload.kk9Room || ""); $("confRoomRow").classList.toggle("hidden", !payload.kk9Room);
     $("confSlotsList").replaceChildren(...(result.dateSlots || dateSlots).map(slot => element("li", "", `${dateLabel(slot.date, true)} · ${slot.startTime} - ${slot.endTime}`)));
     if (DEMO_MODE) setText("confirmationMessage", "Demo request complete. No real booking or email was sent.");
-    showPage("success", "status");
+    showPage("success", "status", true);
   } catch (error) {
-    showMessage("submissionMessage", "Submission failed: " + error.message);
+    showMessage("submissionMessage", error.unsure ? error.message : "Submission failed: " + error.message);
+    if (!pages.details.classList.contains("active") && selectedFacility) showPage("details", "facilities");
   } finally { submitting = false; $("submitButton").disabled = false; setText("submitButton", "Submit booking request"); if ($("submissionMessage").classList.contains("info")) hideMessage("submissionMessage"); }
 }
+// The connection dropped while sending. Looks in My bookings to see whether the booking was saved.
+async function findSentBooking(payload, sentAt) {
+  const unsure = new Error("We could not confirm your booking because the connection was lost. Wait a minute, then look in My bookings before you send it again, so you don't book twice.");
+  unsure.unsure = true;
+  showMessage("submissionMessage", "We lost the connection. Checking whether your booking was saved…", "info");
+  await new Promise(done => setTimeout(done, 4000));
+  let data;
+  try { data = await callAccountApi("getMyBookings"); } catch (e) { throw unsure; }
+  const key = slots => slots.map(s => s.date + s.startTime + s.endTime).sort().join();
+  const found = data.bookings.find(b => b.status === "PENDING" && normalizeName(b.facility) === normalizeName(payload.facility) && b.submitted > sentAt - 10 * 60000 && key(b.slots) === key(payload.dateSlots));
+  if (!found) throw unsure;
+  return { success: true, bookingId: found.bookingId };
+}
+function plainWords(text) { return text.toLowerCase().replace(/[‘’]/g, "'"); }
 function renderFaq() {
-  const search = $("faqSearch").value.trim().toLowerCase();
+  const words = plainWords($("faqSearch").value).split(/\s+/).filter(Boolean);
+  const items = [...document.querySelectorAll("#faqItems details")];
+  const found = items.filter(item => { const text = plainWords(item.textContent); return words.every(word => text.includes(word)); });
+  // A search with no answer in the chosen category shows the answers from the others.
+  if (words.length && found.length && !found.some(item => faqFilter === "all" || item.dataset.category === faqFilter)) faqFilter = "all";
   let count = 0;
-  document.querySelectorAll("#faqItems details").forEach(item => {
-    const visible = (faqFilter === "all" || item.dataset.category === faqFilter) && item.textContent.toLowerCase().includes(search);
+  items.forEach(item => {
+    const visible = found.includes(item) && (faqFilter === "all" || item.dataset.category === faqFilter);
     item.hidden = !visible; if (visible) count++;
   });
   $("faqEmpty").classList.toggle("hidden", count > 0);
@@ -883,8 +1020,16 @@ function renderFaq() {
 
 document.addEventListener("click", event => {
   const link = event.target.closest("[data-view]");
-  if (link) { event.preventDefault(); navigate(link.dataset.view); if (link.dataset.view !== "about") history.replaceState(null, "", "#" + link.dataset.view); }
+  if (!link) return;
+  event.preventDefault();
+  // The menu always opens the full list, not an earlier search.
+  if (link.dataset.view === "facilities" && link.closest("header, footer")) { $("searchName").value = ""; setFilter("all"); }
+  navigate(link.dataset.view);
 });
+document.querySelector(".skip-link").addEventListener("click", event => { event.preventDefault(); $("main").focus(); $("main").scrollIntoView(); });
+$("draftContinue").addEventListener("click", returnToBooking);
+$("draftDiscard").addEventListener("click", () => { discardBooking(); resetPersonalForm(); });
+window.addEventListener("beforeunload", event => { if (submitting) event.preventDefault(); });
 $("searchForm").addEventListener("submit", event => { event.preventDefault(); setFilter($("facilityType").value); navigate("facilities"); });
 $("searchName").addEventListener("input", renderFacilities);
 $("facilityType").addEventListener("change", () => setFilter($("facilityType").value));
@@ -892,10 +1037,17 @@ document.querySelectorAll("[data-filter]").forEach(button => button.addEventList
 $("detailBookButton").addEventListener("click", () => openFacility(detailedFacility));
 $("viewFullCalendar").addEventListener("click", () => openFacility(detailedFacility));
 $("backToFacilities").addEventListener("click", () => navigate("facilities"));
-startDate.addEventListener("change", () => updateDates(true)); endDate.addEventListener("change", () => updateDates(false));
+// A date being typed changes with every key, so wait until the typing stops (or the box is left).
+[[startDate, true], [endDate, false]].forEach(([input, isStart]) => {
+  let typedAt = 0, timer = 0;
+  const apply = () => { clearTimeout(timer); timer = 0; typedAt = 0; updateDates(isStart); };
+  input.addEventListener("keydown", event => { if (event.key !== "Tab") typedAt = Date.now(); if (timer) { clearTimeout(timer); timer = setTimeout(apply, 900); } });
+  input.addEventListener("change", () => { clearTimeout(timer); if (Date.now() - typedAt < 1500) timer = setTimeout(apply, 900); else apply(); });
+  input.addEventListener("blur", () => { if (timer) apply(); });
+});
 $("continueButton").addEventListener("click", () => { if (signedIn()) showDetailsForm(); else showLogin("details", "Log in to finish your booking. Your selected slots are kept."); });
-["backToBooking", "formBack", "editBooking"].forEach(id => $(id).addEventListener("click", () => showPage("booking", "facilities")));
-$("refreshMyBookings").addEventListener("click", () => loadMyBookings(true));
+["backToBooking", "formBack", "editBooking"].forEach(id => $(id).addEventListener("click", backToDates));
+$("refreshMyBookings").addEventListener("click", () => loadMyBookings());
 bookingForm.addEventListener("submit", submitBooking);
 // The form's own check would stop an invalid form before submitBooking runs, so keep this up to date while typing.
 // The browser writes its own "fill in this field" messages in the visitor's language; keep them in English.
@@ -910,11 +1062,15 @@ $("submitButton").addEventListener("click", () => [...bookingForm.elements].forE
 ["input", "change"].forEach(type => bookingForm.addEventListener(type, event => clearEnglishMessage(event.target), true));
 $("letterFile").addEventListener("change", checkLetter);
 $("letterRemove").addEventListener("click", () => { $("letterFile").value = ""; renderLetter(); $("letterFile").focus(); });
-$("matricNumber").addEventListener("change", validateMatric);
-$("phone").addEventListener("change", validatePhone);
+// "blur" too: the browser sends no "change" when the same wrong text is typed again.
+["change", "blur"].forEach(type => {
+  $("matricNumber").addEventListener(type, validateMatric);
+  $("phone").addEventListener(type, validatePhone);
+  $("kk9Room").addEventListener(type, validateKk9Room);
+});
+bookingForm.addEventListener("input", event => { if (event.target.id === "bookerName") nameTyped = true; saveDraft(); });
 $("phone").addEventListener("input", typePhone);
 $("kk9Student").addEventListener("change", () => { renderKk9(); if ($("kk9Student").checked) $("kk9Room").focus(); });
-$("kk9Room").addEventListener("change", validateKk9Room);
 $("kk9Room").addEventListener("input", () => { if ($("kk9Room").getAttribute("aria-invalid") === "true") validateKk9Room(); });
 $("matricNumber").addEventListener("input", () => { if ($("matricNumber").getAttribute("aria-invalid") === "true") validateMatric(); });
 $("newBooking").addEventListener("click", () => { setFilter("all"); $("searchName").value = ""; renderFacilities(); navigate("facilities"); });
@@ -960,6 +1116,8 @@ document.querySelectorAll("[data-faq-filter]").forEach(button => button.addEvent
 // ---------- Google login ----------
 // Bookers log in with Google. The page keeps the Google ID token (valid about 1 hour) and sends
 // it with every booking request; the Apps Script checks it with Google before trusting it.
+let bookerEmail = ""; // whose details are on this page, so the next person never sees them
+let nameTyped = false; // the person changed the filled-in name themselves
 let auth = null, afterLogin = null, myBookingsLoaded = false, myProfile = null, googleReady = false;
 function decodeJwt(token) {
   try {
@@ -975,11 +1133,26 @@ function loadAuth() {
 function setAuth(credential) {
   const info = decodeJwt(credential);
   if (!info || !info.email || !emailType(info.email)) return false;
-  const previous = auth && auth.email;
+  const previous = bookerEmail || (auth && auth.email);
   auth = { credential, email: String(info.email).toLowerCase(), name: info.name || "", picture: info.picture || "", exp: Number(info.exp) || 0 };
-  if (previous !== auth.email) { myProfile = null; myBookingsLoaded = false; myBookings = []; }
+  if (previous !== auth.email) { myProfile = null; myBookingsLoaded = false; myBookings = []; if (previous) clearPersonal(); }
+  bookerEmail = auth.email;
   try { localStorage.setItem(AUTH_KEY, JSON.stringify(auth)); } catch (e) {}
   return true;
+}
+function resetPersonalForm() {
+  bookingForm.reset(); nameTyped = false; renderLetter(); hideMessage("submissionMessage");
+  ["matricError", "phoneError", "emailError", "kk9RoomError"].forEach(id => $(id).classList.add("hidden"));
+  renderBookerType();
+}
+// Removes everything the last person typed or saw. The chosen facility and times may stay.
+function clearPersonal() {
+  $("myBookingsList").replaceChildren(); ["myBookingsMessage", "questionMessage", "reportMessage"].forEach(hideMessage);
+  resetPersonalForm();
+  $("questionForm").reset(); $("reportForm").reset(); renderReportPhoto(); renderReportType();
+  lastBookingId = ""; reportBookingId = "";
+  ["confBookingId", "confName", "confEmail", "confOrg", "confPurpose", "confLetter", "confRoom"].forEach(id => setText(id, "—"));
+  $("confSlotsList").replaceChildren();
 }
 // forget=false keeps the form as it is (used when only the 1-hour token ran out).
 function signOut(forget = true) {
@@ -987,20 +1160,19 @@ function signOut(forget = true) {
   auth = null; myProfile = null; myBookingsLoaded = false;
   try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
   if (forget && had && window.google && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect();
-  if (forget) ["bookerName", "matricNumber", "phone", "organisation", "email", "kk9Room"].forEach(id => { $(id).value = ""; });
-  if (forget) $("kk9Student").checked = false;
+  if (forget) { bookerEmail = ""; clearPersonal(); discardBooking(); }
   myBookings = []; myBlocked = ""; renderBlocked(); myActive = { count: 0, limit: 0 }; renderLimit(); updateBookingSummary();
   renderAccount();
 }
 function renderAccount() {
   const area = $("accountArea");
-  if (auth && auth.email) {
+  if (signedIn()) {
     const chip = element("a", "account-chip"); chip.href = "#status"; chip.dataset.view = "status"; chip.title = "My bookings · " + auth.email;
     const avatar = element("span", "avatar", (auth.name || auth.email).trim().charAt(0).toUpperCase());
     if (auth.picture) { const img = document.createElement("img"); img.src = auth.picture; img.alt = ""; img.referrerPolicy = "no-referrer"; img.onerror = () => img.remove(); avatar.append(img); }
     chip.append(avatar, element("span", "account-name", auth.name ? auth.name.split(" ")[0] : auth.email));
     const out = element("button", "logout-button", "Log out"); out.type = "button";
-    out.addEventListener("click", () => { signOut(); navigate("home"); history.replaceState(null, "", "#home"); });
+    out.addEventListener("click", () => { signOut(); navigate("home"); });
     area.replaceChildren(chip, out);
   } else {
     const login = element("button", "button login-button", "Log in"); login.type = "button"; login.dataset.view = "login";
@@ -1012,7 +1184,7 @@ function showLogin(next = null, reason = "") {
   afterLogin = next;
   setText("loginReason", reason || "Log in with your UM email to book KK9 facilities and follow your bookings.");
   hideMessage("loginMessage");
-  showPage("login", "");
+  showPage("login", "", location.hash === "#details");
   renderGoogleButton();
 }
 function setupGoogle() {
@@ -1058,8 +1230,8 @@ function onGoogleCredential(response) {
   else if (next === "details") {
     if (selectedBlocks().length && isBookable(selectedFacility)) { showDetailsForm(); profileReady.then(fillFromAccount); }
     else navigate("facilities");
-  } else if (next === "status" || onLoginPage) { navigate("status"); history.replaceState(null, "", "#status"); }
-  else if (pages.status.classList.contains("active")) loadMyBookings(true);
+  } else if (next === "status" || onLoginPage) { showPage("status", "status", onLoginPage); loadMyBookings(); }
+  else if (pages.status.classList.contains("active")) loadMyBookings();
 }
 // Quietly renews an expired login when Google still remembers the person (no click needed).
 function renewLogin() {
@@ -1087,7 +1259,7 @@ function fillFromAccount() {
   const p = myProfile || {};
   const fill = (id, value) => { if (value && !$(id).value.trim()) $(id).value = value; };
   // The name from their last booking (as on the matric card) wins over the Google name.
-  if (p.bookerName && $("bookerName").value.trim() === (auth.name || "").trim()) $("bookerName").value = "";
+  if (p.bookerName && !nameTyped && $("bookerName").value.trim() === (auth.name || "").trim()) $("bookerName").value = "";
   fill("bookerName", p.bookerName || auth.name);
   fill("phone", p.phone);
   fill("kk9Room", p.kk9Room); // shown only once they tick "I am a KK9 student" again
@@ -1097,13 +1269,12 @@ function fillFromAccount() {
   validateEmail(); validateMatric(); validatePhone();
 }
 const STATUS_STYLE = { PENDING: "pending", APPROVED: "success", REJECTED: "danger", CANCELLED: "muted" };
-async function loadMyBookings(force = false) {
+async function loadMyBookings() {
   const signedOut = !signedIn();
   $("myBookingsSignedOut").classList.toggle("hidden", !signedOut);
   $("refreshMyBookings").classList.toggle("hidden", signedOut);
-  if (signedOut) { renderLimit(); $("myBookingsList").replaceChildren(); hideMessage("myBookingsMessage"); renewLogin(); return; }
-  if (myBookingsLoaded && !force) return;
-  showMessage("myBookingsMessage", "Loading your bookings…", "loading");
+  if (signedOut) { renderAccount(); renderLimit(); $("myBookingsList").replaceChildren(); hideMessage("myBookingsMessage"); renewLogin(); return; }
+  showMessage("myBookingsMessage", myBookingsLoaded ? "Checking for changes…" : "Loading your bookings…", "loading");
   try {
     const data = await callAccountApi("getMyBookings");
     myProfile = data.profile;
@@ -1153,7 +1324,8 @@ function bookingCard(b) {
   card.append(head, slots);
   if (b.purpose) card.append(element("p", "small muted", "Purpose: " + b.purpose));
   if (b.status === "REJECTED") card.append(element("p", "message error my-booking-comment", "This booking was not approved." + (b.comment ? " Reason: " + b.comment : "")));
-  else if (b.comment) card.append(element("p", "message info my-booking-comment", "Note from JTK: " + b.comment));
+  else if (b.comment === "Cancelled by the booker on the website.") card.append(element("p", "message info my-booking-comment", "You cancelled this booking."));
+  else if (b.comment) card.append(element("p", "message info my-booking-comment", (/^Cancelled automatically:/.test(b.comment) ? "" : "Note from JTK: ") + b.comment));
   if (b.rating) card.append(element("p", "small muted", `Your rating: ${"★".repeat(b.rating)}${"☆".repeat(5 - b.rating)} (${b.rating} of 5)`));
   if (b.canRate) card.append(ratingForm(b));
   if (b.status === "APPROVED") {
@@ -1265,7 +1437,7 @@ function fillReportFacilities() {
   select.value = chosen;
 }
 function openReport(facilityName, bookingId = "") {
-  navigate("report"); history.replaceState(null, "", "#report");
+  navigate("report");
   const match = facilities.find(f => normalizeName(f.facility) === normalizeName(facilityName || ""));
   $("reportFacility").value = match ? match.facility : "";
   reportBookingId = match ? bookingId : "";
@@ -1336,8 +1508,10 @@ function confirmCancel(b, actions) {
   const yes = element("button", "button danger", "Yes, cancel it"); yes.type = "button";
   const no = element("button", "button outline", "Keep it"); no.type = "button";
   const msg = element("p", "small", "Cancel " + b.bookingId + "? This frees the slot for others and cannot be undone here.");
+  const before = [...actions.children];
+  hideMessage("myBookingsMessage");
   actions.replaceChildren(msg, yes, no);
-  no.addEventListener("click", () => loadMyBookings(true));
+  no.addEventListener("click", () => { actions.replaceChildren(...before); before[0].focus(); });
   yes.addEventListener("click", async () => {
     yes.disabled = no.disabled = true; yes.textContent = "Cancelling…";
     msg.textContent = "Cancelling " + b.bookingId + ". This can take up to 20 seconds. Please keep this page open."; msg.setAttribute("role", "status");
@@ -1352,7 +1526,15 @@ function confirmCancel(b, actions) {
   });
 }
 loadAuth();
+if (auth) bookerEmail = auth.email;
 renderAccount();
 window.addEventListener("load", () => { setupGoogle(); if (auth && !signedIn()) renewLogin(); });
 
-initializeApp().then(() => { const hash = location.hash.slice(1); if (["home", "facilities", "status", "faq", "contact", "report", "approval", "how", "about", "login"].includes(hash)) navigate(hash); });
+initializeApp().then(async () => {
+  // The browser may have kept the last choice in the facility type box.
+  setFilter($("facilityType").value || "all");
+  await restoreDraft();
+  if (location.hash) followAddress();
+  appReady = true;
+  renderDraftBar();
+});
